@@ -68,13 +68,31 @@ test("the month chart starts at the base, adds the rest day by day, and trends t
   const ix = M.index(rows, cats), c = M.monthChart(ix, budgets, 2026, 10, "2026-10-16");
   assert.equal(c.n, 31);
   assert.equal(c.base, 145000);
-  assert.equal(c.val(1), 145000);
+  assert.equal(c.val(1), 145000, "the rent was paid on the 1st");
   assert.equal(c.val(3), 145000 + 2315 + 899);
   assert.equal(c.last, 16);
   assert.ok(c.val(31) > c.val(16));
   assert.equal(c.pace(31), 358000);
-  assert.equal(c.pace(0), 145000);
+  assert.equal(c.pace(0), 0, "nothing before the 1st");
+  assert.equal(c.pace(1), 145000 + (358000 - 145000) / 31, "paying the rent raises the budget the same day");
+  assert.equal(c.baseLine[31], 145000);
   assert.ok(c.top >= 358000);
+});
+
+test("the month chart puts every record on its own day: one written down early only bends the trend on its day", () => {
+  // 11 月 1 号：房租 1 号交了；保险（House）和网费（别的类）都提前记在 23 号
+  const T = "2026-11-01", bud = [{ from: "2026-01", v: 400000 }];
+  const list = [e("2026-11-01", -145000, "House", "rent"), e("2026-11-01", -3000, "Food", "lunch"), e("2026-11-23", -60000, "House", "insurance"), e("2026-11-23", -6500, "Phone", "internet")];
+  const c = M.monthChart(M.index(list, cats), bud, 2026, 11, T);
+  assert.equal(c.val(1), 145000 + 3000, "so far: only what's dated today or earlier — the insurance isn't spent yet");
+  assert.equal(Math.round(c.val(22) - c.val(21)), 3000, "before the 23rd the trend only grows at the usual pace");
+  assert.equal(Math.round(c.val(23) - c.val(22)), 60000 + 6500 + 3000, "on the 23rd it bends up by what's due that day");
+  assert.equal(c.baseLine[22], 145000);
+  assert.equal(c.baseLine[23], 205000, "House steps up the day the insurance is due");
+  assert.equal(c.pace(30), 400000);
+  assert.equal(Math.round(c.pace(23) - c.pace(22)), Math.round(60000 + (400000 - 205000) / 30), "and the budget rises with it, so paying it isn't counted as over");
+  const rest = M.monthChart(M.index(list, cats), bud, 2026, 11, T, { house: false });
+  assert.equal(Math.round(rest.val(23) - rest.val(22)), 6500 + 3000, "without House only the internet bill bends it");
 });
 
 test("recommends the House amount both previous months had and this month doesn't", () => {
@@ -154,10 +172,48 @@ test("cards compare with the previous six months, cut at the same day for the cu
   // up to the 3rd: Aug = rent + 20, Sep = rent + 10
   assert.deepEqual(cmp.range.expense, [146000, 147000]);
   assert.equal(cmp.cut, undefined);
-  assert.equal(cmp.cutText, "by day 3");
+  assert.equal(cmp.cutText, "by the 3rd");
   const past = M.compare(ix, budgets, { y: 2026, m: 10 }, "month", "2026-11-20");
   assert.deepEqual(past.range.expense, [145000 + 6500 + 2000, 145000 + 6500 + 1000 + 5000]);
   assert.equal(M.compare(ix, budgets, { y: 2026, m: 8 }, "month", "2026-10-03").range.expense, null);   // nothing before August
+  assert.equal(cmp.usual.expense, 146500, "usual = the middle of the earlier months up to the same day");
+  assert.equal(past.usual.expense, (145000 + 6500 + 2000 + 145000 + 6500 + 1000 + 5000) / 2);
+});
+
+test("the dot on the bar is this month until today: records written down early count in the totals, not in the dot", () => {
+  const more = [...rows, e("2026-09-02", -1000, "Food"), e("2026-08-03", -2000, "Food"), e("2026-10-23", -60000, "House", "insurance")];
+  const cmp = M.compare(M.index(more, cats), budgets, { y: 2026, m: 10 }, "month", "2026-10-03");
+  assert.equal(cmp.cur.expense, 145000 + 2315 + 30000 + 899 + 60000, "the big number is the whole month");
+  assert.equal(cmp.now.expense, 145000 + 2315 + 30000 + 899, "the dot leaves out the insurance due on the 23rd");
+  const past = M.compare(M.index(more, cats), budgets, { y: 2026, m: 10 }, "month", "2026-11-20");
+  assert.equal(past.now, past.cur, "a month that's over: the dot is the whole month");
+  const year = M.compare(M.index(more, cats), budgets, { y: 2026 }, "year", "2026-10-03");
+  assert.equal(year.cur.expense - year.now.expense, 60000, "the year view leaves it out of the dot too");
+});
+
+test("the bar reads speed: usual in the middle, the earlier lowest and highest at the ends, Budget left the other way round", () => {
+  const cmp = (now, range, usual, room = 213000) => ({ cur: { room }, now, range, usual });
+  // Spent by the 15th: earlier months $1,970–$2,330, usually $2,140, $2,130 to spend after rent
+  const spent = (x) => M.gauge(cmp({ expense: x }, { expense: [197000, 233000] }, { expense: 214000 }), "expense");
+  assert.deepEqual(spent(214000), { pos: 0.5, pace: 0 }, "usual sits in the middle");
+  assert.equal(spent(233000).pos, 1, "the highest earlier month is the right end");
+  assert.equal(spent(197000).pos, 0);
+  assert.equal(spent(400000).pos, 1, "past the highest stays at the end");
+  assert.equal(spent(229000).pace, 1, "$150 more than usual by the 15th: faster");
+  assert.equal(spent(220000).pace, 0, "$60 more: still the usual pace");
+  assert.equal(spent(199000).pace, -1);
+  // The 1st: earlier months are rent and a coffee, all close together; a $40 dinner more doesn't push the dot to the end
+  const day1 = M.gauge(cmp({ expense: 151800 }, { expense: [145600, 151200] }, { expense: 147800 }), "expense");
+  assert.equal(day1.pace, 0);
+  assert.ok(day1.pos > 0.5 && day1.pos < 0.75);
+  // Budget left: less left than usual = spending faster, and the dot sits left (less left)
+  const left = M.gauge(cmp({ leftPct: 0.61 }, { leftPct: [0.59, 0.76] }, { leftPct: 0.68 }), "leftPct");
+  assert.ok(left.pos < 0.25);
+  assert.equal(left.pace, 1);
+  assert.equal(M.gauge(cmp({ leftPct: 0.71 }, { leftPct: [0.59, 0.76] }, { leftPct: 0.68 }), "leftPct").pace, 0);
+  assert.equal(M.gauge(cmp({ leftPct: 0.9 }, { leftPct: [0.59, 0.76] }, { leftPct: 0.68 }), "leftPct").pace, -1);
+  assert.equal(M.gauge(cmp({ expense: 1 }, { expense: null }, { expense: null }), "expense"), null, "nothing earlier to compare with");
+  assert.equal(M.gauge(cmp({ leftPct: null }, { leftPct: [0.5, 0.7] }, { leftPct: 0.6 }), "leftPct"), null, "no budget");
 });
 
 test("currencies: each record keeps its own; totals convert at the typed rate, or a rough one until there is one", () => {

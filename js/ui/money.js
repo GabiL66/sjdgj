@@ -122,6 +122,20 @@ function tracker() {
 }
 // 放不下的大金额写短：「$1.2k」「−$12k」
 export const kfmt = (c) => { const a = Math.abs(c) / 100, sgn = c < 0 ? "−" : "", sym = M.curInfo(M.showing()).sym; return sgn + sym + (a >= 1000 ? (a / 1000).toFixed(a >= 10000 ? 0 : 1) + "k" : Math.round(a)); };
+// Budget left、Spent 横杠底下那行小字（电脑、手机一样，她 11-01 晚定的）：这一期还没过完 = 快 / 慢，不写钱（钱看大数字，具体的停在横杠上看）；
+// 过完的一期 = 平时整期大约多少（和大数字一样是整期，比得上）。g = M.gauge；note = 写在前面的（Budget left 的「of $2.1k」）
+const PACE = ["Slower than usual", "Usual pace", "Faster than usual"];
+export function paceNote(cmp, key, g, fmt, note = "") {
+  const t = cmp.cutText ? PACE[g.pace + 1] : "Usual ~" + fmt(cmp.usual[key]);
+  return note ? note + " · " + t.charAt(0).toLowerCase() + t.slice(1) : t;
+}
+// 停在横杠上看的那句：「So far $2,290 · usually ~$2,140 by the 15th · last 6 months $1,970–$2,330」；过完的一期「This month … · usual ~…」
+export function paceTip(cmp, key, mode) {
+  const f = key === "leftPct" ? (x) => Math.round(x * 100) + "%" : (c) => M.money(Math.round(c / 100) * 100).replace(/\.0+$/, ""), r = cmp.range[key];
+  const x = f(cmp.now[key]) + (key === "leftPct" ? " left" : ""), u = "~" + f(cmp.usual[key]);
+  return (cmp.cutText ? "So far " + x + " · usually " + u + " " + cmp.cutText : "This " + (mode === "year" ? "year " : "month ") + x + " · usual " + u) +
+    " · " + (mode === "year" ? "earlier years " : "last 6 months ") + f(r[0]) + "–" + f(r[1]);
+}
 const pie = (p, cls = "") => '<svg class="mn-pie ' + cls + '" width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="6" fill="currentColor" fill-opacity=".2"/><circle cx="7" cy="7" r="3" fill="none" stroke="currentColor" stroke-width="6" stroke-dasharray="' + (Math.max(0, Math.min(1, p)) * 18.85).toFixed(2) + ' 18.85" transform="rotate(-90 7 7)"/></svg>';
 const btn = (act, ic, label, cls = "") => '<button type="button" class="mn-ic ' + cls + '" data-act="' + act + '" aria-label="' + label + '" title="' + label + '">' + icon(ic) + "</button>";
 // 回到现在：标题后面一颗钴蓝小点，不在当前那一期才出来（和电脑上标题后的小圆点一样）；挂在标题右边外面，标题照样居中
@@ -130,7 +144,8 @@ const back = '<button type="button" class="mn-ic" data-act="back" aria-label="Ba
 const chevR = '<svg class="ic mn-cr" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>';
 export const periodTitle = (p, mode) => (mode === "day" ? M.fmtDate(M.iso(p.y, p.m, p.d)) : mode === "month" ? M.MONTH[p.m - 1] + " " + p.y : String(p.y));
 
-// 图表：梯形图（House 是底座、预算是浅天蓝底、实线是花的、虚线是照现在的速度）+ 鼠标 / 手指移上去的读数（竖线、圆点，上面哪天、下面到那天一共多少）。
+// 图表：梯形图（House 是底座、预算是浅天蓝底、实线是花的）+ 鼠标 / 手指移上去的读数（竖线、圆点，上面哪天、下面到那天一共多少）。
+// 每一笔都落在它记的那天（月、年一样）：虚线一天一个点——提前记下的那几笔到了那天才折上去，其余照到今天为止的速度（她 11-01 说的，保险 23 号交不等于提前花）。
 // 圆点平时是钴蓝，到那天一共花的超了预算才是橙的（c.over；她 10-22 说没超预算就别标橙色）。
 // 手机的图表页和电脑的 Spending 页共用。draw 按给的宽高画（viewBox = 像素，字不跟着缩放），返回这一期的数（monthChart / yearChart）。
 // house: false = 只看 House（底座类别）以外的花销和预算。点一下（按下抬起没挪、不到半秒；拖着是看读数）交给 onTap：
@@ -146,21 +161,16 @@ export function chartView(svg, { onTap = null } = {}) {
     const X = (i) => X0 + (i - 1) / Math.max(1, c.n - 1) * (X1 - X0), Y = (v) => Y0 - v / c.top * (Y0 - Y1);
     const pts = Array.from({ length: c.n }, (_, i) => ({ x: X(i + 1), y: Y(c.val(i + 1)) }));
     const poly = (arr) => "M" + arr.map((v, i) => X(i + 1).toFixed(1) + " " + Y(v).toFixed(1)).join(" L") + " L" + X1 + " " + Y0 + " L" + X0 + " " + Y0 + "Z";
-    let h0;
-    if (mode === "month") {
-      h0 = (c.B ? '<path class="ar" d="M' + X0 + " " + Y(c.pace(1)) + " L" + X1 + " " + Y(c.B) + " L" + X1 + " " + Y0 + " L" + X0 + " " + Y0 + 'Z" fill="var(--mn-bud)"/>' : "") +
-        (c.base ? '<path class="ar" d="M' + X0 + " " + Y(c.base) + " H" + X1 + " V" + Y0 + " H" + X0 + 'Z" fill="var(--mn-base)"/>' : "");
-    } else {
-      h0 = (c.budgetLine[c.n] ? '<path class="ar" d="' + poly(c.budgetLine.slice(1)) + '" fill="var(--mn-bud)"/>' : "") + (c.baseLine[c.n] ? '<path class="ar" d="' + poly(c.baseLine.slice(1)) + '" fill="var(--mn-base)"/>' : "");
-    }
-    h0 += [c.top, c.top / 2].map((v) => '<line x1="' + X0 + '" x2="' + X1 + '" y1="' + Y(v) + '" y2="' + Y(v) + '" stroke="#fff" stroke-opacity=".07"/><text class="mn-ax" x="6" y="' + (Y(v) + 12) + '">' + esc(M.curInfo(M.showing()).sym) + Math.round(v / 100).toLocaleString("en-US") + "</text>").join("");
-    if (c.last) h0 += '<path class="ln" pathLength="1" d="' + pts.slice(0, c.last).map((q, i) => (i ? "L" : "M") + q.x.toFixed(1) + " " + q.y.toFixed(1)).join(" ") + '" fill="none" stroke="#F2EEE6" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>';
-    if (c.isCur && c.last && c.last < c.n) h0 += '<path class="fc" d="M' + pts[c.last - 1].x + " " + pts[c.last - 1].y + " L" + pts[c.n - 1].x + " " + pts[c.n - 1].y + '" fill="none" stroke="#F2EEE6" stroke-opacity=".5" stroke-width="1.4" stroke-dasharray="4 4"/>';
+    // 预算那一块、House 那一块：月和年一样，一天一个点（House 记在哪天就在哪天涨上去）
+    let h0 = (c.budgetLine[c.n] ? '<path class="ar" d="' + poly(c.budgetLine.slice(1)) + '" fill="var(--mn-bud)"/>' : "") + (c.baseLine[c.n] ? '<path class="ar" d="' + poly(c.baseLine.slice(1)) + '" fill="var(--mn-base)"/>' : "");
+    h0 += [c.top, c.top / 2].map((v) => '<line x1="' + X0 + '" x2="' + X1 + '" y1="' + Y(v) + '" y2="' + Y(v) + '" stroke="var(--mn-ink)" stroke-opacity=".07"/><text class="mn-ax" x="6" y="' + (Y(v) + 12) + '">' + esc(M.curInfo(M.showing()).sym) + Math.round(v / 100).toLocaleString("en-US") + "</text>").join("");
+    if (c.last) h0 += '<path class="ln" pathLength="1" d="' + pts.slice(0, c.last).map((q, i) => (i ? "L" : "M") + q.x.toFixed(1) + " " + q.y.toFixed(1)).join(" ") + '" fill="none" stroke="var(--mn-ink)" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>';
+    if (c.isCur && c.last && c.last < c.n) h0 += '<path class="fc" d="' + pts.slice(c.last - 1).map((q, i) => (i ? "L" : "M") + q.x.toFixed(1) + " " + q.y.toFixed(1)).join(" ") + '" fill="none" stroke="var(--mn-ink)" stroke-opacity=".5" stroke-width="1.4" stroke-dasharray="4 4" stroke-linejoin="round"/>';
     const xl = mode === "month" ? [[1, M.MON[p.m - 1] + " 1"], [Math.ceil(c.n / 2), M.MON[p.m - 1] + " " + Math.ceil(c.n / 2)], [c.n, M.MON[p.m - 1] + " " + c.n]] : [[1, "Jan"], [M.dayOfYear(p.y, 7, 1), "Jul"], [c.n, "Dec"]];
-    h0 += '<line x1="' + X0 + '" x2="' + X1 + '" y1="' + Y0 + '" y2="' + Y0 + '" stroke="#fff" stroke-opacity=".14"/>' + xl.map(([i, txt], k) => '<text x="' + X(i) + '" y="' + (H - 5) + '" text-anchor="' + (k === 0 ? "start" : k === 2 ? "end" : "middle") + '">' + txt + "</text>").join("") +
-      '<line data-csl y1="' + (Y1 - 14) + '" y2="' + Y0 + '" stroke="#fff" stroke-opacity=".35" style="pointer-events:none"/><circle data-csp r="4.5" fill="var(--mn-blue)" stroke="#000" stroke-width="1.5" style="pointer-events:none"/>' +
+    h0 += '<line x1="' + X0 + '" x2="' + X1 + '" y1="' + Y0 + '" y2="' + Y0 + '" stroke="var(--mn-ink)" stroke-opacity=".14"/>' + xl.map(([i, txt], k) => '<text x="' + X(i) + '" y="' + (H - 5) + '" text-anchor="' + (k === 0 ? "start" : k === 2 ? "end" : "middle") + '">' + txt + "</text>").join("") +
+      '<line data-csl y1="' + (Y1 - 14) + '" y2="' + Y0 + '" stroke="var(--mn-ink)" stroke-opacity=".35" style="pointer-events:none"/><circle data-csp r="4.5" fill="var(--mn-blue)" stroke="var(--mn-dot-ring, #000)" stroke-width="1.5" style="pointer-events:none"/>' +
       // 读数在竖线右边：上面是哪天，下面是到那天一共多少（靠右边放不下就挪到左边）
-      '<g data-lab style="pointer-events:none"><text data-lt class="mn-ax" y="' + (Y1 - 4) + '" style="font-size:11px;fill:#8C8CA0"></text><text data-lv class="mn-ax" y="' + (Y1 + 12) + '" style="font-size:13px;fill:#F2EEE6"></text></g>';
+      '<g data-lab style="pointer-events:none"><text data-lt class="mn-ax" y="' + (Y1 - 4) + '" style="font-size:11px;fill:var(--mn-axis)"></text><text data-lv class="mn-ax" y="' + (Y1 + 12) + '" style="font-size:13px;fill:var(--mn-ink)"></text></g>';
     svg.innerHTML = h0;
     if (animate && !quiet()) {
       svg.querySelectorAll(".ar").forEach((a) => a.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 520, delay: delay * 1000, fill: "backwards" }));
@@ -169,7 +179,7 @@ export function chartView(svg, { onTap = null } = {}) {
       svg.querySelector("[data-lab]").animate([{ opacity: 0 }, { opacity: 0, offset: 0.6 }, { opacity: 1 }], { duration: 900 + delay * 1000 });
     }
     // House 那块的上沿（这一天）：点在它上面算点到「House 以外那一块」
-    const baseY = (i) => Y(mode === "month" ? c.base : c.baseLine[i + 1] || 0), hasBase = mode === "month" ? c.base > 0 : c.baseLine[c.n] > 0;
+    const baseY = (i) => Y(c.baseLine[i + 1] || 0), hasBase = c.baseLine[c.n] > 0;
     CS = { c, pts, mode, p, W, H, house, hasBase, baseY, dateOf: (i) => (mode === "month" ? M.MON[p.m - 1] + " " + (i + 1) : (() => { const q = M.parts(c.dateOf(i + 1)); return M.MON[q.m - 1] + " " + q.d; })()) };
     svg.classList.remove("mn-tap");
     ct = ci = Math.min(c.n - 1, c.home);
@@ -184,7 +194,9 @@ export function chartView(svg, { onTap = null } = {}) {
     if (!sl) return;
     sl.setAttribute("x1", x); sl.setAttribute("x2", x); sp.setAttribute("cx", x); sp.setAttribute("cy", y);
     const lt = svg.querySelector("[data-lt]"), lv = svg.querySelector("[data-lv]"), w = Math.max(lt.getComputedTextLength?.() || 60, lv.getComputedTextLength?.() || 60);
-    const right = x + 8 + w <= CS.W - 2, lx = right ? x + 8 : x - 8;
+    // 最左边那几天：读数挪到刻度字（「$5,000」）右边，不压在它上面
+    const ax = svg.querySelector("text.mn-ax:not([data-lt]):not([data-lv])"), axR = ax ? 12 + (ax.getComputedTextLength?.() || 40) : 0;
+    const right = x + 8 + w <= CS.W - 2, lx = right ? Math.max(x + 8, axR) : x - 8;
     for (const el of [lt, lv]) { el.setAttribute("x", lx.toFixed(1)); el.setAttribute("text-anchor", right ? "start" : "end"); }
   }
   function cread(i) {
@@ -677,34 +689,37 @@ export function createView() {
     }
   }
 
-  // 四个小方块：一样的四行（名字 / 数 / 一条线 / 小字），所以对得齐。线 = 之前六个月（年模式 = 之前几年）这个数的范围，
-  // 点 = 这次落在哪儿（这个月的话，之前的也只算到同一天）。方块只建一次，换期只挪点（弹着滑过去）、换数。
-  // 橙色只标超了预算的（她 10-22 说的）：Budget Left 是负的时候那个数和 Budget Left、Expense 的点；结余是负的、比平时花得多都不标
-  const CARDS = [["left", "Budget Left", "leftPct"], ["expense", "Expense", "expense"], ["income", "Income", "income"], ["balance", "Balance", "balance"]];
+  // Budget Left、Expense：一样的四行（名字 / 整期的数 / 横杠 / 小字），所以对得齐。横杠 = 到今天为止花得快还是慢（她 11-01 晚定的，和电脑一样）：
+  // 之前六个月（年模式 = 之前几年）到同一天，最低到最高、正中间那条线 = 平时，点 = 这一期到今天为止（提前记的不算）；小字 = 快 / 慢，过完的一期 = 平时整期大约多少。
+  // Income、Balance 合成最后一张，只有整期的数、没有横杠（她 11-01 晚说的）。方块只建一次，换期只挪点（弹着滑过去）、换数。
+  // 橙色只标超了预算的（她 10-22 说的）：Budget Left 是负的时候那个数和两个点；结余是负的、比平时花得快都不标
+  const CARDS = [["left", "Budget Left", "leftPct"], ["expense", "Expense", "expense"]];
   function cards(c, mode, p) {
     const box = $(".mn-cards");
-    if (!box.querySelector("[data-card]")) box.innerHTML = CARDS.map(([k, label]) => '<div class="mn-card' + (k === "left" ? " mn-card-hl" : "") + '" data-card="' + k + '"><span class="mn-meta">' + label + '</span><span class="mn-num v"></span><div class="mn-track mn-range"><b hidden></b></div><span class="mn-num mn-meta"></span></div>').join("");
+    if (!box.querySelector("[data-card]")) box.innerHTML = CARDS.map(([k, label]) => '<div class="mn-card' + (k === "left" ? " mn-card-hl" : "") + '" data-card="' + k + '"><span class="mn-meta">' + label + '</span><span class="mn-num v"></span><div class="mn-track mn-range"><b hidden></b></div><span class="mn-num mn-meta"></span></div>').join("") +
+      '<div class="mn-card mn-card-io" data-card="io"><span class="mn-meta">Income</span><span class="mn-num v" data-v="inc" style="color:var(--mn-green)"></span><span class="mn-meta">Balance</span><span class="mn-num v" data-v="bal"></span></div>';
     const g = c.used, B = c.B, cmp = M.compare(IX(), budgetsShown(), p, mode, today()), pct = cmp.cur.leftPct, bal = cmp.cur.balance;
-    const since = (mode === "year" ? "Earlier years" : "6 mo") + (cmp.cutText ? " " + cmp.cutText : "");
     const pctText = (x) => Math.round(x * 100) + "%";
-    // Budget Left：剩下的钱 · 剩下几成（她 10-22 要的；方块宽度跟着字走，长了自己变宽）；超了两个都是负的、橙色。下面一行小字 = 一共能花多少（预算 − House）
+    // Budget Left：剩下的钱 · 剩下几成（她 10-22 要的；方块宽度跟着字走，长了自己变宽）；超了两个都是负的、橙色。下面一行小字前面 = 一共能花多少（预算 − House）
     const blown = pct !== null && pct < 0, left = cmp.cur.left;
     const leftHTML = pct === null ? "—" : cents((left < 0 ? "−" : "") + M.money(Math.abs(left))) + '<span class="mn-kp">' + (pct < 0 ? "−" : "") + pctText(Math.abs(pct)) + "</span>";
     const show = { left: [leftHTML, blown ? "var(--mn-orange)" : "", pctText, pct === null ? (B ? "All base" : "No budget yet") : "of " + kfmt(cmp.cur.room)],
-      expense: [cents("−" + M.money(g.out)), "", kfmt, ""], income: [cents("+" + M.money(g.inc)), "var(--mn-green)", kfmt, ""], balance: [cents((bal < 0 ? "−" : "+") + M.money(bal)), "", kfmt, ""] };
+      expense: [cents("−" + M.money(g.out)), "", kfmt, ""] };
     for (const [k, , key] of CARDS) {
       const el = box.querySelector('[data-card="' + k + '"]'), [value, col, fmt, note] = show[k], v = el.querySelector(".v"), dot = el.querySelector(".mn-range > b"), small = el.querySelector(".mn-meta:last-child");
       v.innerHTML = value;
       v.style.color = col;
-      el.title = since;
-      const r = cmp.range[key], x = cmp.cur[key];
-      if (!r || x === null || x === undefined) { dot.hidden = true; small.textContent = note || (mode === "year" ? "No earlier years" : "No history yet"); continue; }
-      const span = r[1] - r[0], pos = span ? (x - r[0]) / span : 0.5;
+      const at = M.gauge(cmp, key);
+      el.title = at ? paceTip(cmp, key, mode) : "";
+      small.classList.toggle("mn-pace", Boolean(at && cmp.cutText && at.pace));   // 不是平时的速度：字深一点
+      if (!at) { dot.hidden = true; small.textContent = note || (mode === "year" ? "No earlier years" : "No history yet"); continue; }
       dot.hidden = false;
-      dot.classList.toggle("over", blown && (k === "left" || k === "expense"));
-      dot.style.left = (Math.max(0, Math.min(1, pos)) * 100).toFixed(1) + "%";
-      small.textContent = note || fmt(r[0]) + "–" + fmt(r[1]);
+      dot.classList.toggle("over", blown);
+      dot.style.left = (at.pos * 100).toFixed(1) + "%";
+      small.textContent = paceNote(cmp, key, at, fmt, note);
     }
+    box.querySelector('[data-v="inc"]').innerHTML = cents("+" + M.money(g.inc));
+    box.querySelector('[data-v="bal"]').innerHTML = cents((bal < 0 ? "−" : "+") + M.money(bal));
   }
   function breakdown(mode, p) {
     const inP = (e) => M.inPeriod(e, p, mode), rows = shownEntries().filter(inP);
