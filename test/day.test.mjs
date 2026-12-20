@@ -87,7 +87,7 @@ test("heat grid: per day per hour, averages by weekday, weeks newest first, comm
   assert.equal(weeks[0].days[3], null, "Thursday hasn't happened");
 });
 
-test("store: commute days toggle, and old ones are tidied away", async () => {
+test("store: commute days toggle, and old ones stay for the year view", async () => {
   const store = await import("../js/store.js?commute");
   const t = store.today();
   store.toggleCommute(t);
@@ -96,7 +96,56 @@ test("store: commute days toggle, and old ones are tidied away", async () => {
   store.setSetting("commute", { days: { ...store.ctx().commute.days, "2020-01-01": true } });
   store.toggleCommute(t);
   assert.equal(store.isCommuteDay(t), false);
-  assert.deepEqual(store.setting("commute").days, {}, "a day from years ago is dropped");
+  assert.deepEqual(store.setting("commute").days, { "2020-01-01": true }, "a day from years ago stays");
+});
+
+test("store: Period writes “period” into that day's note and takes it out again; old marks move into the notes", async () => {
+  const store = await import("../js/store.js?period");
+  const t = store.today();
+  assert.equal(store.isPeriodDay(t), false);
+  store.togglePeriod(t);
+  assert.equal(store.isPeriodDay(t), true);
+  assert.equal(store.scoreOf(t).note, "period");
+  store.togglePeriod(t);
+  assert.equal(store.isPeriodDay(t), false);
+  assert.equal(store.scoreOf(t), null, "nothing else on the day: the row goes");
+  store.setScoreNote(t, "trip");
+  store.togglePeriod(t);
+  assert.equal(store.scoreOf(t).note, "period+trip");
+  store.togglePeriod(t);
+  assert.equal(store.scoreOf(t).note, "trip");
+  // 上一版存在 Settings 的 period = { days }
+  store.setScore("2026-11-02", "x", 6);
+  store.setScoreNote("2026-11-03", "🎉 period");
+  store.setSetting("period", { days: { "2026-11-02": true, "2026-11-03": true, "2026-11-04": false } });
+  store.adoptPeriod();
+  assert.equal(store.setting("period", null), null, "the old row is gone");
+  assert.deepEqual(store.scoreOf("2026-11-02"), { date: "2026-11-02", v: { x: 6 }, note: "period" }, "the scores stay");
+  assert.equal(store.scoreOf("2026-11-03").note, "🎉 period", "already there: not written twice");
+  assert.equal(store.scoreOf("2026-11-04"), null);
+  store.adoptPeriod();
+  assert.equal(store.scoreOf("2026-11-02").note, "period");
+});
+
+test("store: the low switch runs 3 days / a month / a week from today, and leaves nothing behind once it's over", async () => {
+  const store = await import("../js/store.js?low");
+  const { addDays } = await import("../js/dates.js");
+  const t = store.today();
+  assert.equal(store.lowNow(), null);
+  store.setLow("period");
+  assert.deepEqual(store.lowNow(), { kind: "period", until: addDays(t, 2) }, "today and the next two days");
+  store.setLow("winter");
+  assert.equal(store.lowNow().until, addDays(t, 29), "tapping another starts over from today");
+  store.setLow("busy");
+  assert.equal(store.lowNow().until, addDays(t, 6));
+  store.clearLow();
+  assert.equal(store.get("settings", "low"), null, "ended by hand: the row is gone");
+  store.setSetting("low", { kind: "busy", until: addDays(t, -1) });
+  assert.equal(store.lowNow(), null, "over yesterday");
+  store.settleLow();
+  assert.equal(store.get("settings", "low"), null, "and the row is deleted");
+  store.setLow("nope");
+  assert.equal(store.get("settings", "low"), null, "an unknown kind does nothing");
 });
 
 test("reading errors read as advice, not Google's raw message", async () => {

@@ -47,7 +47,7 @@ test("the pool: each live plan, its items that are left, Later and finished ones
   const p = L.pool(c);
   assert.deepEqual(p.map((g) => g.plan.id), ["ielts", "swim"], "archived plans aren't in the pool; a plan with nothing in it still is");
   assert.deepEqual(p[0].items.map((x) => [x.item.id, x.count.left, x.week.done]), [["l3", 1, 1]]);
-  assert.deepEqual(L.poolTotals(c, c.projects[0]), { items: 1, times: 1, min: 120, later: 1 });
+  assert.deepEqual(L.poolTotals(c, c.projects[0]), { items: 1, times: 1, min: 120, later: 1, waiting: 0 });
 });
 
 test("a day grouped by plan: the row, its lines, plain tasks in between", () => {
@@ -57,7 +57,9 @@ test("a day grouped by plan: the row, its lines, plain tasks in between", () => 
   const b = L.dayBlocks(c, tasks);
   assert.deepEqual(b.map((x) => x.task ? x.task.id : x.plan.id + ":" + (x.row?.id || "-") + ":" + x.lines.map((t) => t.id).join("+")), ["chore-" + T, "w", "ielts:r:l1+l2", "swim:s:", "r2"]);
   assert.equal(L.rowOn(ctx({ projects: c.projects, tasks }), "ielts", T).id, "r");
-  assert.equal(L.rowId("ielts", T, (id) => id === "pd:ielts:" + T), "pd:ielts:" + T + ":2");
+  const seq = ["a", "b"];
+  assert.equal(L.rowId("ielts", T, (id) => id === "pd:ielts:" + T + ":a", () => seq.shift()), "pd:ielts:" + T + ":b", "taken: draw again");
+  assert.notEqual(L.rowId("ielts", T, () => false), L.rowId("ielts", T, () => false), "a new ID every time, so a delete record for an earlier one never blocks it");
 });
 
 test("the day after: unticked go back, half done stay as a record, empty rows go", () => {
@@ -115,6 +117,33 @@ Weekly: L3 ×2, W1 ×1
 - [ ] R2 reading · 1h · ×2
 `;
 
+test("a plan's default minutes: what it and its untimed items get on a day", async () => {
+  const pool = plan("P", {}, { rule: { min: 45, items: {} } });
+  assert.equal(L.planMin(pool), 45);
+  assert.equal(L.estOf({ est: 0 }, pool), 45, "no time of its own: the plan's");
+  assert.equal(L.estOf({ est: 20 }, pool), 20, "its own time wins");
+  assert.equal(L.planMin(plan("A", {}, { place: "auto", rule: { min: 45, days: [0, 0, 60, 0, 40, 0, 0] } })), 60, "fixed days: their minutes, not a leftover default");
+  assert.equal(L.planMin(plan("B", {}, { rule: { days: [0, 60, 0, 0, 0, 0, 0] } })), 0, "dragged plans don't read leftover weekdays");
+  const c = ctx({ projects: [pool], items: [{ id: "a", projectId: "P", title: "A", est: 0, order: 1 }, { id: "b", projectId: "P", title: "B", est: 20, order: 2 }] });
+  assert.equal(L.poolTotals(c, pool).min, 65, "the pool's total counts what dragging would give");
+
+  const store = await import("../js/store.js?default-minutes");
+  const day = "2030-01-07";
+  const id = store.saveProject({ name: "Swim", place: "pool", rule: { min: 40 } });
+  assert.equal(store.get("tasks", store.ensureRow(id, day)).est, 40, "dragging the plan's name");
+  store.addPoolLines(id, "", "Drills\nLaps · 15min");
+  const of = (title) => store.all("items").find((i) => i.projectId === id && i.title === title).id;
+  const drills = store.placeItem(of("Drills"), day), laps = store.placeItem(of("Laps"), day);
+  assert.deepEqual([store.get("tasks", drills).est, store.get("tasks", laps).est], [40, 15]);
+  assert.equal(store.get("items", of("Drills")).est, 0, "the item itself stays without a time, so Copy as text doesn't gain one");
+  store.saveProject({ id, rule: { ...store.get("projects", id).rule, min: 90 } });
+  assert.equal(store.get("tasks", drills).est, 40, "changing the default leaves what's already placed");
+  const pasted = store.pastePlan("# Run\n\n## Pool\n\n- [ ] Hills\n", { min: 30 });
+  assert.equal(store.get("projects", pasted.planId).rule.min, 30, "a new plan made by pasting keeps the minutes typed first");
+  store.pastePlan("# Run\n\n## Pool\n\n- [ ] Hills\n- [ ] Tempo\n", { planId: pasted.planId });
+  assert.equal(store.get("projects", pasted.planId).rule.min, 30, "pasting again keeps them too");
+});
+
 test("store: paste a plan, drag items onto days, tick steps, back to the pool, paste again", async () => {
   const store = await import("../js/store.js?lists");
   const day = store.today(), next = L.stepsOf;
@@ -125,7 +154,11 @@ test("store: paste a plan, drag items onto days, tick steps, back to the pool, p
   const items = store.all("items").filter((i) => i.projectId === plan.id).sort((a, b) => a.order - b.order);
   assert.deepEqual(items.map((i) => i.title + ":" + i.module), ["Book the exam:One-off", "Mock test:Weekend", "L3 listening set:Pool", "Words:Pool", "R2 reading:Reserve"]);
   const id = (title) => items.find((i) => i.title === title).id;
-  assert.deepEqual(store.itemCfg(id("Mock test")).steps, [{ t: "Listening", min: 30 }, { t: "Reading", min: 60 }]);
+  assert.deepEqual(store.itemCfg(id("Mock test")).steps, [], "indented lines aren't steps any more…");
+  assert.equal(store.itemCfg(id("Mock test")).note, "Listening · 30min\nReading · 1h", "…they join the note, word for word");
+  assert.equal(items.find((i) => i.title === "Mock test").est, 90, "minutes still add up from them");
+  // 并进备注之前存的步骤：拖进今天照旧带着，能一步步勾
+  store.setItemCfg(id("Mock test"), { steps: [{ t: "Listening", min: 30 }, { t: "Reading", min: 60 }] });
   assert.equal(store.itemCfg(id("L3 listening set")).perWeek, 2);
   assert.equal(store.itemCfg(id("R2 reading")).later, true);
 
@@ -172,7 +205,32 @@ test("store: paste a plan, drag items onto days, tick steps, back to the pool, p
   assert.equal(store.itemCfg(id("L3 listening set")).n, 5);
   assert.ok(after.some((i) => i.title === "Score sheet"));
   assert.deepEqual(res.gone.map((g) => g.title + ":" + g.used), ["Book the exam:true"]);
-  assert.match(store.planText(plan.id), /- \[ \] Mock test · ×3\n  - \[ \] Listening · 30min/);
+  const text = store.planText(plan.id);
+  assert.match(text, /- \[ \] Mock test · 1h30min · ×3\n  - \[ \] Listening · 30min\n  - \[ \] Reading · 1h\n/, "a note of several lines goes under the item, the minutes stay on it");
+  store.pastePlan(text, { planId: plan.id });
+  assert.deepEqual([store.itemCfg(id("Mock test")).note, store.get("items", id("Mock test")).est], ["Listening · 30min\nReading · 1h", 90], "copied out and pasted back, the note is the same");
+
+  // 以前存的步骤：打开时并进备注，只做一次
+  store.setItemCfg(id("Words"), { note: "flashcards", steps: [{ t: "New words", min: 10 }, { t: "Review", min: 0 }] });
+  store.adoptSteps();
+  assert.deepEqual([store.itemCfg(id("Words")).note, store.itemCfg(id("Words")).steps], ["flashcards\nNew words · 10min\nReview", []]);
+  store.adoptSteps();
+  assert.equal(store.itemCfg(id("Words")).note, "flashcards\nNew words · 10min\nReview", "nothing left to fold the second time");
+});
+
+test("items with a month stay out of the pool until the month before, when the plan says so", () => {
+  const item = (id) => ({ id, projectId: "ielts", title: id, est: 30, order: 1 });
+  const c = (today, months = true) => ctx({ today, projects: [plan("ielts", {}, { rule: { months, items: { dec: { month: "2026-12" }, jan: { month: "2027-01" }, none: {} } } })],
+    items: [item("dec"), item("jan"), item("none")] });
+  const ids = (x) => L.pool(x)[0].items.map((i) => i.item.id).sort();
+  assert.deepEqual(ids(c("2026-10-31")), ["none"], "in October neither month has come close");
+  assert.deepEqual(ids(c("2026-11-01")), ["dec", "none"], "December's shows from November 1, so it can be planned ahead");
+  assert.deepEqual(ids(c("2026-12-15")), ["dec", "jan", "none"]);
+  assert.deepEqual(ids(c("2026-10-31", false)), ["dec", "jan", "none"], "with the switch off the months don't count");
+  assert.equal(L.poolTotals(c("2026-11-05"), c("2026-11-05").projects[0]).waiting, 1);
+  assert.equal(L.waiting({ month: "2027-01" }, { rule: { months: true } }, "2026-12-01"), false, "January's shows from December");
+  assert.equal(L.waiting({ month: "bad" }, { rule: { months: true } }, "2026-01-01"), false);
+  assert.equal(L.noteWith("", [{ raw: "Listening · 30min" }, { t: "Reading", min: 60 }]), "Listening · 30min\nReading · 1h");
 });
 
 test("store: the day after, unticked go back to the pool and empty rows go", async () => {
@@ -284,4 +342,45 @@ test("a day's planned minutes: a plan counts its items (its own minutes only wit
   ];
   assert.equal(L.dayMin(L.dayBlocks(c, tasks)), 30 + 105 + 45 + 20, "IELTS's own 60 isn't added on top of its items");
   assert.equal(L.dayMin([]), 0);
+});
+
+test("store: lines added with indented ones under them put those in the note", async () => {
+  const store = await import("../js/store.js?addnote");
+  const plan = store.saveProject({ name: "Swim", group: "Fitness", kind: "regular", place: "pool" });
+  const [a, b] = store.addPoolLines(plan, "Drills", "Kick sets · 20min · fins\n  4 × 25m easy\n  2 × 50m hard · 10min\nTurns · 15min");
+  assert.deepEqual([store.itemCfg(a).note, store.itemCfg(a).steps], ["fins\n4 × 25m easy\n2 × 50m hard · 10min", []]);
+  assert.equal(store.itemCfg(b).note, "");
+});
+
+test("Today's minutes: a bare number under an hour, hours and minutes from there", () => {
+  assert.deepEqual([5, 30, 59, 60, 90, 193, 180, 0, null].map(L.estText), ["5", "30", "59", "1h", "1h30", "3h13", "3h", "", ""]);
+  assert.equal(L.sizeOf(30), "30m", "the pool lists keep their m");
+});
+
+test("planCard: hours, days this month, pool left with the waiting ones, and an even-pace tick for a due date", () => {
+  const p = plan("B2", { m1: { n: 3 }, m2: { n: 2, month: "2027-02" }, any: { n: 0 }, old: { n: 1, later: true } }, { start: "2026-10-01", deadline: "2026-10-31", rule: { months: true, items: { m1: { n: 3 }, m2: { n: 2, month: "2027-02" }, any: { n: 0 }, old: { n: 1, later: true } } } });
+  const items = ["m1", "m2", "any", "old"].map((id, k) => ({ id, projectId: "B2", module: "", title: id, est: 30, order: k }));
+  const tasks = [
+    task({ id: "r1", date: "2026-10-05", projectId: "B2", actual: 60, status: "done" }),
+    task({ id: "l1", date: "2026-10-05", projectId: "B2", itemId: "m1", status: "done" }),
+    task({ id: "l2", date: "2026-10-12", projectId: "B2", itemId: "m1", status: "done" }),
+    task({ id: "r2", date: "2026-09-28", projectId: "B2", actual: 30 }),
+    task({ id: "x", date: "2026-10-06", projectId: "Other", actual: 90, status: "done" })
+  ];
+  const k = L.planCard(ctx({ projects: [p], items, tasks }), p);
+  assert.equal(k.spent, 90, "all the time logged on the plan, last month too");
+  assert.equal(k.monthDays, 2, "the 5th counts once, the 12th once; September doesn't");
+  assert.deepEqual([k.total, k.done, k.left, k.waiting, k.pick, k.later, k.items], [5, 2, 3, 1, 1, 1, 4], "the waiting item counts in total and left");
+  assert.equal(k.due, "2026-10-31");
+  assert.equal(k.pace, 28 / 30, "Oct 29 of Oct 1 → Oct 31");
+  assert.deepEqual([k.dayN, k.dayM], [29, 31]);
+});
+
+test("planCard: no start written = the first task's day; no due date = no tick", () => {
+  const p = plan("Q4", {}, { deadline: "2026-11-08" });
+  const k = L.planCard(ctx({ projects: [p], tasks: [task({ id: "a", date: "2026-10-20", projectId: "Q4" })] }), p);
+  assert.equal(k.start, "2026-10-20");
+  assert.equal(k.pace, 9 / 19);
+  assert.equal(L.planCard(ctx({ projects: [plan("X")] }), plan("X")).pace, null);
+  assert.equal(L.planCard(ctx({ projects: [plan("X")] }), plan("X")).items, 0, "an empty pool");
 });

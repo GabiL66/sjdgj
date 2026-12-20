@@ -189,3 +189,114 @@ test("store: a repeat sits right on its project; moving it takes the colour alon
   store.archiveProject(rid, false);
   assert.equal(E.isActive(store.get("projects", rid)), true);
 });
+
+test("a repeat that's switched off doesn't come up, and keeps its rule", () => {
+  const r = { days: [0, 30, 0, 0, 0, 0, 0], start: TODAY, end: "", skip: [] };
+  assert.equal(R.dueOn(r, TODAY), 30);
+  assert.equal(R.dueOn({ ...r, off: true }, TODAY), 0);
+});
+
+test("regularWeek: about N a week wins over set days; a day counts once however many things were done on it", () => {
+  const p = { id: "g", kind: "regular", place: "auto", status: "active", rule: { perWeek: 3, days: [0, 40, 0, 40, 0, 40, 0], start: TODAY } };
+  const t = (id, date, status = "done", itemId = "") => ({ id, date, title: "", est: 30, status, projectId: "g", itemId, actual: null });
+  const c = { today: TODAY, weekStartsOn: "monday", projects: [p], tasks: [t("a", TODAY), t("b", TODAY, "done", "i1"), t("c", addDays(TODAY, 2), "")] };
+  assert.deepEqual(E.regularWeek(c, p), { target: 3, placed: 2, done: 1, left: 1 });
+});
+
+test("store: dragging ↻ makes a plan repeat for a while; switch it off and on; stopping turns it back into a plan", async () => {
+  const store = await import("../js/store.js?plan-repeat");
+  const t = store.today(), wd = weekday(t);
+  let undo = null;
+  store.onUndo((label, before) => { undo = before; });
+  const pid = store.saveProject({ name: "IELTS", group: "Build", kind: "regular", place: "pool", rule: { perWeek: 2, min: 45 } });
+  store.addPoolLines(pid, "", "Mock test · ×3");
+  assert.equal(store.setPlanRepeat(pid, { on: [wd], start: t, end: "" }), false, "a last day is a must");
+  assert.equal(store.setPlanRepeat(pid, { on: [wd, (wd + 2) % 7], start: t, end: addDays(t, 20) }), true);
+  let p = store.get("projects", pid);
+  assert.equal(p.place, "auto");
+  assert.equal(p.rule.plan, true, "it stays a plan, not a loose repeat");
+  assert.equal(p.rule.days[wd], 45, "the plan's default minutes");
+  assert.equal(p.rule.perWeek, 2, "about N a week is left alone");
+  const today = R.routineTaskId(pid, t);
+  assert.equal(store.get("tasks", today)?.est, 45, "today's one is there straight away");
+
+  store.toggleRepeat(pid, false);
+  assert.equal(store.get("projects", pid).rule.off, true);
+  assert.equal(store.get("tasks", today), null, "today's one, not started yet, goes away");
+  assert.equal(E.ghostsOn(store.ctx(), addDays(t, 7)).length, 0, "no previews while it's off");
+  store.toggleRepeat(pid, true);
+  assert.equal(store.get("tasks", today)?.est, 45, "back on: today's one comes back");
+  assert.equal(E.ghostsOn(store.ctx(), addDays(t, 7)).length, 1);
+  assert.equal(E.ghostsOn(store.ctx(), addDays(t, 21)).length, 0, "nothing after the last day");
+
+  store.editSeries(today, { title: "IELTS speaking" }, "all");
+  assert.equal(store.get("projects", pid).name, "IELTS", "renaming the row doesn't rename the plan");
+
+  store.stopRepeat(pid);
+  p = store.get("projects", pid);
+  assert.equal(p.place, "pool");
+  assert.equal(p.rule.days, undefined);
+  assert.equal(p.rule.perWeek, 2);
+  assert.equal(store.all("items").filter((i) => i.projectId === pid).length, 1, "the pool is still there");
+  store.undo(undo);
+  assert.equal(store.get("projects", pid).place, "auto", "undo brings the repeat back");
+
+  store.deleteSeries(R.routineTaskId(pid, t), "all");
+  assert.ok(store.get("projects", pid), "deleting the whole repeat never deletes the plan");
+  assert.equal(store.get("projects", pid).place, "pool");
+});
+
+test("store: old fixed-weekday plans become about N a week, once; new repeats and ↻ repeats stay", async () => {
+  const store = await import("../js/store.js?weekly");
+  const t = store.today();
+  const gym = store.saveProject({ name: "Gym", group: "Fitness", kind: "regular", place: "auto", rule: { days: [0, 40, 0, 40, 0, 40, 0], start: addDays(t, -60), end: "" } });
+  const old = store.saveProject({ name: "Nap", kind: "regular", place: "auto", rule: { days: [20, 20, 20, 20, 20, 20, 20], start: addDays(t, -30), end: addDays(t, -10) } });
+  const swim = store.saveProject({ name: "Swim", kind: "regular", place: "auto", rule: { days: [0, 0, 30, 0, 0, 0, 0], perWeek: 2, min: 50, start: addDays(t, -9) } });
+  const fresh = store.addRepeating({ date: t, title: "Stretch", est: 10 }, R.daysFor("daily", t, 10), "");
+  const ielts = store.saveProject({ name: "IELTS", kind: "regular", place: "pool", rule: { min: 45 } });
+  store.setPlanRepeat(ielts, { on: [weekday(t)], start: t, end: addDays(t, 14) });
+
+  assert.equal(store.adoptWeekly(), true);
+  const g = store.get("projects", gym);
+  assert.equal(g.place, "pool");
+  assert.equal(g.rule.perWeek, 3, "three weekdays → about 3 a week");
+  assert.equal(g.rule.min, 40, "their minutes become the default");
+  assert.equal(g.rule.days, undefined);
+  assert.equal(store.get("projects", swim).rule.perWeek, 2, "a weekly number already written stays");
+  assert.equal(store.get("projects", swim).rule.min, 50);
+  assert.equal(store.get("projects", old).status, "active", "one past its last day stays where it was (it may still be dragged)");
+  assert.equal(store.get("projects", old).rule.perWeek, 7);
+  assert.equal(store.get("projects", R.parseRoutineTaskId(fresh).rid).place, "auto", "a repeat made from now on keeps its days");
+  assert.equal(store.get("projects", ielts).place, "auto", "a ↻ repeat from the calendar stays");
+  assert.equal(E.ghostsOn(store.ctx(), addDays(t, 7)).some((x) => x.plan.id === gym), false, "Gym no longer shows up by itself");
+  assert.equal(store.routineOf(R.routineTaskId(gym, t)), null, "its old rows are plain rows now, not a repeat");
+  assert.equal(store.adoptWeekly(), false, "runs once");
+});
+
+test("store: plans the first version of that change put away come back, once, with an undo", async () => {
+  const store = await import("../js/store.js?weekly-fix");
+  const t = store.today();
+  let label = "", undo = null;
+  store.onUndo((l, before) => { label = l; undo = before; });
+  // 上一版转完的样子：拖着用、没有星期几、被标成 done（先照现在的转一遍，再归档）
+  const train = store.saveProject({ name: "Training", group: "Fitness", kind: "regular", place: "auto", rule: { days: [0, 60, 0, 60, 0, 0, 0], start: addDays(t, -40), end: addDays(t, -20) } });
+  store.materialize(R.routineTaskId(train, addDays(t, -21)));
+  const ielts = store.saveProject({ name: "IELTS", kind: "regular", place: "auto", rule: { days: [0, 0, 0, 0, 0, 45, 0], start: addDays(t, -400), end: addDays(t, -300) } });
+  store.addPoolLines(ielts, "", "Mock test · ×3");
+  const dusty = store.saveProject({ name: "Old nap", kind: "regular", place: "auto", rule: { days: [20, 0, 0, 0, 0, 0, 0], start: addDays(t, -400), end: addDays(t, -300) } });
+  const mine = store.saveProject({ name: "Q4", kind: "regular", place: "pool", rule: { min: 30 } });
+  store.adoptWeekly();
+  [train, ielts, dusty, mine].forEach((id) => store.archiveProject(id));
+  undo = null;
+
+  assert.equal(store.repairWeekly(false, [0, Infinity]), 2);
+  assert.equal(store.get("projects", train).status, "active");
+  assert.equal(store.get("projects", train).rule.perWeek, 2, "about 2 a week, from its two weekdays");
+  assert.equal(store.get("projects", ielts).status, "active", "a plan with a pool comes back");
+  assert.equal(store.get("projects", dusty).status, "done", "an old one with nothing recent stays put away");
+  assert.equal(store.get("projects", mine).status, "done", "not one that change touched");
+  assert.match(label, /Brought back Training, IELTS/);
+  assert.equal(store.repairWeekly(false, [0, Infinity]), 0, "only once");
+  store.undo(undo);
+  assert.equal(store.get("projects", train).status, "done", "undo puts it back as it was");
+});

@@ -92,7 +92,7 @@ async function seedLeisure(page) {
 function clipAudit() {
   const out = [], seen = new Set();
   const skip = (el) => el.closest(".gdue.dflt, .sp-sr, .sr-only, #sky, .fx, .lk-layer, svg, [hidden], [aria-hidden='true']");
-  const meant = (el) => el.matches(".mn, .mn-inner, .mn-hs, .mn-rw, .chain.mq, .phone-day .chain");
+  const meant = (el) => el.matches(".mn, .mn-inner, .mn-hs, .mn-rw, .chain.mq, .phone-day .chain, .mm-view");   // .mm-view：Mindmap 的白板，本来就是挪着看的
   const label = (el) => el.tagName.toLowerCase() + (el.classList[0] ? "." + el.classList[0] : "") + (el.parentElement?.classList[0] ? " in ." + el.parentElement.classList[0] : "");
   const say = (kind, el, text, extra) => { const k = kind + "|" + label(el) + "|" + text; if (!seen.has(k)) { seen.add(k); out.push(kind + "  " + label(el) + "  “" + text + "”  " + extra); } };
   for (const el of document.body.querySelectorAll("*")) {
@@ -144,6 +144,7 @@ const pullTo = (dy, release = false, wait = 0) => async (page) => {
 };
 const SHOTS = [
   { device: "phone", name: "today", hash: "today" },
+  { device: "phone", name: "mindmap", hash: "mindmap" },
   { device: "phone", name: "today-open", hash: "today", act: tap(".row .task") },
   // 加任务那一排点「项目」小签：从它那里长出来的下拉
   { device: "phone", name: "today-pick", hash: "today", act: async (page) => { await page.locator('.dayview form[data-add] input[name="title"]').first().click(); await page.waitForTimeout(300); await tap(".dayview form[data-add] .pj-pick")(page); } },
@@ -168,6 +169,7 @@ const SHOTS = [
   { device: "desk", name: "today-open", hash: "today", act: tap('.today-main .row.plan[data-plan="seed-b2"] .task') },
   { device: "desk", name: "calendar", hash: "calendar" },
   { device: "desk", name: "calendar-month", hash: "calendar", act: tap('.calendar [data-act="cal-mode"][data-mode="month"]') },
+  { device: "desk", name: "calendar-year", hash: "calendar", act: tap('.calendar [data-act="cal-mode"][data-mode="year"]') },
   // Pool 关着：计划那一张只写名字、日期后面不写小时，停上去展开成一行一项（开着的样子就是上面两张）。关着的状态留在这台设备上，后面没有日历的图了
   { device: "desk", name: "calendar-closed", hash: "calendar", act: async (page) => { await page.evaluate(async () => (await import("/js/store.js")).setLocal({ pool: false, calMode: "week" })); await page.waitForTimeout(600); } },
   { device: "desk", name: "calendar-closed-hover", hash: "calendar", act: hover(".calendar .ev.blk", 500) },
@@ -179,11 +181,17 @@ const SHOTS = [
   // 计划的编辑框：Pool 按分区列，点一项展开
   { device: "desk", name: "projects-plan", hash: "projects", act: async (page) => { await tap('.pcard[data-project="seed-b2"] .pname')(page); await page.waitForTimeout(300); await tap(".project-editor .ls-it")(page); } },
   { device: "desk", name: "projects-edit-goal", hash: "projects", act: tap('.goals .gl[data-goal="q1"] .gt') },
-  { device: "desk", name: "projects-add-goal", hash: "projects", act: async (page) => { await hover('.goals [data-col="next"] h4', 300)(page); await tap('.goals [data-col="next"] .gplus')(page); await page.keyboard.type("Run 10k #Fitness"); } },
-  { device: "desk", name: "projects-hover-north", hash: "projects", act: hover('.pj-north .ns-g[data-goal="n2"]', 1600) },
-  { device: "desk", name: "projects-north-edit", hash: "projects", act: async (page) => { await tap('.pj-north .ns-g[data-goal="n2"]')(page); await page.keyboard.press("Control+End"); await page.keyboard.type(" Write every week.", { delay: 5 }); await page.keyboard.down("Shift"); for (let i = 0; i < 17; i++) await page.keyboard.press("ArrowLeft"); await page.keyboard.up("Shift"); await page.waitForTimeout(200); } },
+  { device: "desk", name: "projects-add-goal", hash: "projects", act: async (page) => { await hover('.goals [data-col="nmonth"] h4', 300)(page); await tap('.goals [data-col="nmonth"] .gplus')(page); await page.keyboard.type("Run 10k #Fitness"); } },
   { device: "desk", name: "projects-ideas", hash: "projects", act: tap('.goals [data-act="rail-tab"][data-v="ideas"]') },
   // 往期：最底下那一行点开（上个月、上一季过期的目标都在这里）。上一张切到了 Ideas（记在这台设备上），先切回 Goals
+  // 生态圈（Projects 页最下面）：滚到它；悬停「增长」那一块（右栏里挂在它下面的目标飞线下来）；切到第二种侧重
+  { device: "desk", name: "projects-eco", hash: "projects", act: async (page) => { await page.locator(".pj-eco").first().scrollIntoViewIfNeeded(); await page.waitForTimeout(300); } },
+  { device: "desk", name: "projects-eco-hover", hash: "projects", act: async (page) => { await page.locator(".pj-eco").first().scrollIntoViewIfNeeded(); await hover('.pj-eco .eco-n[data-goal="e4"]', 1600)(page); } },
+  { device: "desk", name: "projects-eco-mode", hash: "projects", act: async (page) => { await page.locator(".pj-eco").first().scrollIntoViewIfNeeded(); await tap('.pj-eco [data-act="eco-mode"]:not(.on)')(page); await page.locator(".pj-eco").first().scrollIntoViewIfNeeded(); await page.waitForTimeout(300); } },
+  // Mindmap 页：第一块（Life map）适合大小；放大一点挪一挪；第二块
+  { device: "desk", name: "mindmap", hash: "mindmap" },
+  { device: "desk", name: "mindmap-zoom", hash: "mindmap", act: async (page) => { for (let i = 0; i < 3; i++) await tap('.mindmap [data-act="mm-zoom"][data-z="1"]')(page); await page.waitForTimeout(200); } },
+  { device: "desk", name: "mindmap-second", hash: "mindmap", act: tap('.mindmap .mm-tab:not(.on)') },
   { device: "desk", name: "projects-past", hash: "projects", act: async (page) => { await tap('.goals [data-act="rail-tab"][data-v="goals"]')(page); await page.locator('.goals [data-act="past-toggle"]').first().scrollIntoViewIfNeeded(); await tap('.goals [data-act="past-toggle"]')(page); await page.locator(".goals .gpast").first().scrollIntoViewIfNeeded(); await page.waitForTimeout(200); } },
   { device: "desk", name: "plan-editor", hash: "projects", act: tap('.pcard[data-project="seed-b2"] .pname') },
   { device: "desk", name: "stats", hash: "stats" },
@@ -203,6 +211,11 @@ const SHOTS = [
   { device: "desk", name: "spending-rest", hash: "spending", act: async (page) => { await page.waitForTimeout(400); await tapChartAbove(page, ".spend .mn-chart"); await page.mouse.move(5, 5); } },
   { device: "desk", name: "spending-year-rest", hash: "spending", act: async (page) => { await tap('.spend [data-seg="mode"] [data-v="year"]')(page); await page.waitForTimeout(900); await tapChartAbove(page, ".spend .mn-chart"); await page.mouse.move(5, 5); } },
   { device: "desk", name: "spending-set", hash: "spending", act: async (page) => { await tap('.spend [data-act="set"]')(page); await tap('#modal [data-sact="tab"][data-v="cats"]')(page); } },
+  // All years：2017 年起每月一笔收入、一笔支出（澳币、港币、人民币、加币），几年的年底余额；停在 2023 年（年中搬家）；齿轮的 Years
+  { device: "desk", name: "spending-life", hash: "spending", act: async (page) => { await seedYears(page); await tap('.spend [data-seg="mode"] [data-v="life"]')(page); await page.waitForTimeout(600); } },
+  { device: "desk", name: "spending-life-hover", hash: "spending", act: async (page) => { await seedYears(page); await tap('.spend [data-seg="mode"] [data-v="life"]')(page); await page.waitForTimeout(400); await page.locator('.spend .sp-lchart [data-i="6"]').hover({ force: true }); await page.waitForTimeout(300); } },
+  // 齿轮的 Years：2019 年几笔录成了加币（币种没换），Records in each place 里出一个按钮改成港币
+  { device: "desk", name: "spending-life-set", hash: "spending", act: async (page) => { await seedYears(page); await page.evaluate(async () => { const SP = await import("/js/spend.js"); if (!SP.entries().some((e) => e.n === "typed as CAD")) SP.addMany([1, 2, 3].map((k) => ({ d: "2019-0" + k + "-20", v: -30000, c: "Food", n: "typed as CAD" }))); }); await tap('.spend [data-seg="mode"] [data-v="life"]')(page); await tap('.spend [data-act="set-years"]')(page); await page.locator(".sp-set .sp-ycheck").scrollIntoViewIfNeeded(); await page.waitForTimeout(200); } },
   { device: "desk", name: "reading", hash: "reading", act: seedReading },
   { device: "desk", name: "reading-add", hash: "reading", act: async (page) => { await seedReading(page); await page.locator(".yl-in").click(); await page.waitForTimeout(300); } },
   { device: "desk", name: "settings", hash: "settings" },
@@ -214,6 +227,24 @@ const SHOTS = [
   { device: "small", name: "spending", hash: "spending" },
   { device: "small", name: "spending-add", hash: "spending", act: async (page) => { await page.keyboard.press("n"); await page.waitForTimeout(300); await page.keyboard.type("12.5"); } }
 ];
+// All years 用的几年账：每月一笔工资、一笔开销，用当时住的地方的钱；2021 年以前没记房租。只放一次（看 2017 年有没有账）
+async function seedYears(page) {
+  await page.evaluate(async () => {
+    const SP = await import("/js/spend.js"), store = await import("/js/store.js");
+    if (SP.entries().some((e) => e.d.startsWith("2017-"))) return;
+    // 好几年只花不挣（读书、刚搬家）：结余在中轴下面
+    const plan = { 2017: ["aud", 600, 1800], 2018: ["hkd", 2000, 8200], 2019: ["hkd", 6000, 9600], 2020: ["cny", 9000, 5200], 2021: ["cny", 14000, 11000], 2022: ["cny", 16500, 12500], 2024: ["cad", 3500, 3900], 2025: ["cad", 5600, 4100] };
+    const rows = [];
+    for (let y = 2017; y <= 2025; y++) for (let m = 1; m <= 12; m++) {
+      const [cur, inc, out] = y === 2023 ? (m <= 8 ? ["cny", 16000, 13000] : ["cad", 1500, 3600]) : plan[y];
+      const d = y + "-" + String(m).padStart(2, "0") + "-";
+      rows.push({ d: d + "01", v: inc * 100, c: "Salary", n: "", cur }, { d: d + "15", v: -Math.round(out * (0.9 + ((y * 7 + m * 13) % 20) / 100)) * 100, c: "Food", n: "month", cur });
+    }
+    SP.addMany(rows);
+    store.setSetting("spend-years", { totals: { 2017: "8000 AUD", 2019: "60k HKD", 2020: "50000 RMB", 2021: "120000 RMB", 2022: "180000 RMB", 2023: "25000 CAD + 40000 RMB", 2024: "52000 CAD", 2025: "61000 CAD" }, cpiBy: { 2022: 2 } });
+  });
+  await page.waitForTimeout(400);
+}
 // 阅读页：连上假的阅读表格，右边「Rest of 今年」放四条（其中一条在假表格里已经记过看完，会被划掉；一条是去年加的）
 async function seedReading(page) {
   await page.evaluate(async () => {

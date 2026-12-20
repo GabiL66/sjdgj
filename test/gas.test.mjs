@@ -98,6 +98,7 @@ test("version 6: Partial / Later become Delay, untimed Done gets a record, with 
   tick();
   const all0 = g.post({ secret: "CHANGE_ME", pull: true, since: 0 });
   tick();
+  delete g.props.recordsFixed;   // 开头那次 setup 在空表上把闸合上了；这个测试测的是闸出现前的迁移本身
   g.sandbox.setup();
   const rows = sh.objects(), by = (id) => rows.find((r) => r.ID === id);
   assert.deepEqual([by("a").Status, by("b").Status, by("c").Status, by("e").Status], ["Delay", "Delay｜rain", "Done", "Drop"]);
@@ -332,6 +333,28 @@ test("reading: every tab is searched, new things go to a Want tab, duplicates ar
   assert.equal(bear.mark, "😊");
   assert.equal(bear.note, "=chef");
   assert.ok(!again.types.includes("Want"));
+});
+
+test("reading: ✨ lines go to a Manifest tab (date + text), which is never read back as a reading tab", () => {
+  const g = load(CODE);
+  g.sandbox.setup();
+  const url = "https://docs.google.com/spreadsheets/d/1ReadingSheetIdAbcdefghijklmnop/edit";
+  const book = g.spreadsheet("https://docs.google.com/spreadsheets/d/1ReadingSheetIdAbcdefghijklmnop");
+  const tv = book.insertSheet("TV");
+  [["Year", "Month", "Name"], [2025, "May", "Severance"]].forEach((r, i) => r.forEach((v, j) => tv.put(i + 1, j + 1, v)));
+  g.post({ secret: "CHANGE_ME", push: { rows: { settings: [{ key: "reading", value: { url }, updated: 1 }] } } });
+  const read = (reading) => g.post({ secret: "CHANGE_ME", reading }).reading;
+
+  const first = read({ wish: [{ id: "w1", date: "2026-11-28", text: "A calm, bright flat by the lake" }, { id: "w2", date: "2026-11-28", text: "   " }] });
+  assert.deepEqual(first.wished, ["w1"], "empty lines are skipped");
+  assert.equal(first.rows, undefined, "only ✨: the reading tabs aren't read");
+  const sh = book.getSheetByName("Manifest");
+  assert.deepEqual(sh.header(), ["Date", "Text"]);
+  const second = read({ list: true, wish: [{ id: "w3", date: "2026-11-29", text: "=IELTS 8" }] });
+  assert.deepEqual(second.wished, ["w3"]);
+  assert.deepEqual(sh.getRange(2, 1, 2, 2).getDisplayValues(), [["2026-11-28", "A calm, bright flat by the lake"], ["2026-11-29", "=IELTS 8"]], "new lines at the bottom");
+  assert.deepEqual(second.types, ["TV"], "Manifest isn't a reading tab");
+  assert.deepEqual(second.rows.map((r) => r.title), ["Severance"]);
 });
 
 test("reading: a priority on what's in Want — set when adding, changed later, cleared", () => {
@@ -616,4 +639,204 @@ test("tidy: delete records older than two weeks are cleared when the page asks",
   assert.equal(del.objects().length, 2, "not on every sync");
   g.post({ secret: SEC, tidy: true });
   assert.deepEqual(del.objects().map((r) => r.ID), ["recent"]);
+});
+
+// ---- 章（touched）：没变化的轮询不开表格；有变化只读动过的表 ----
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));   // 隔开时间戳：章和 since 的比较是严格的
+
+test("a quiet poll answers from the stamps without opening the sheets", async () => {
+  const g = load(CODE);
+  g.sandbox.setup();
+  const map = JSON.parse(g.props.touched);
+  ["tasks", "projects", "items", "log", "settings", "friends", "meets", "deleted"].forEach((k) => assert.ok(map[k] > 0, "setup stamps " + k));
+  g.post({ secret: SEC, push: { rows: { tasks: [{ id: "a1", date: "2026-10-06", title: "Gym", est: 40, updated: 1000 }] } } });
+  await sleep(5);
+  const first = g.post({ secret: SEC, pull: true, since: 0 });
+  assert.equal(first.pull.tables.tasks.length, 1);
+  await sleep(5);
+  const before = g.ss.reads;
+  const quiet = g.post({ secret: SEC, pull: true, since: first.now });
+  assert.equal(g.ss.reads, before, "nothing changed since the cursor: no sheet is read");
+  assert.deepEqual(quiet.pull, { tables: {}, deleted: [] });
+  assert.ok(quiet.now <= Date.now() && quiet.now >= first.now - 2000, "the cursor keeps moving, held back two seconds");
+  // a write right after a quiet poll is never lost
+  g.post({ secret: SEC, push: { rows: { tasks: [{ id: "a2", date: "2026-10-07", title: "Read", est: 30, updated: 2000 }] } } });
+  await sleep(5);
+  const next = g.post({ secret: SEC, pull: true, since: quiet.now });
+  assert.equal(next.pull.tables.tasks.some((t) => t.id === "a2"), true);
+});
+
+test("a pull reads only the tables written since the cursor", async () => {
+  const g = load(CODE);
+  g.sandbox.setup();
+  g.post({ secret: SEC, push: { rows: {
+    tasks: [{ id: "a1", date: "2026-10-06", title: "Gym", est: 40, updated: 1000 }],
+    friends: [{ id: "f1", name: "Ada", updated: 1000 }]
+  } } });
+  await sleep(5);
+  const base = g.post({ secret: SEC, pull: true, since: 0 });
+  await sleep(5);
+  g.post({ secret: SEC, push: { rows: { tasks: [{ id: "a2", date: "2026-10-07", title: "Read", est: 30, updated: 2000 }] } } });
+  await sleep(5);
+  const r0 = { ...g.ss.readFrom };
+  const res = g.post({ secret: SEC, pull: true, since: base.now });
+  assert.equal(res.pull.tables.tasks.some((t) => t.id === "a2"), true);
+  assert.equal(res.pull.tables.friends.length, 0);
+  assert.equal((g.ss.readFrom.Friends || 0) - (r0.Friends || 0), 0, "Friends wasn't written since the cursor, so it isn't read");
+  assert.ok((g.ss.readFrom.Tasks || 0) > (r0.Tasks || 0), "Tasks was written, so it is read");
+});
+
+test("editing a row by hand in the sheet reaches the next pull", async () => {
+  const g = load(CODE);
+  g.sandbox.setup();
+  assert.equal(g.triggers.length, 1, "setup installs the edit trigger");
+  g.sandbox.setup();
+  assert.equal(g.triggers.length, 1, "running setup again doesn't add a second one");
+  g.post({ secret: SEC, push: { rows: { tasks: [{ id: "a1", date: "2026-10-06", title: "Gym", est: 40, updated: 1000 }] } } });
+  await sleep(5);
+  const base = g.post({ secret: SEC, pull: true, since: 0 });
+  const was = base.pull.tables.tasks[0];
+  await sleep(5);
+  const sh = g.ss.getSheetByName("Tasks");
+  const head = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(String);
+  sh.put(2, head.indexOf("Task") + 1, "Pool");
+  g.sandbox.editStamp_({ range: sh.getRange(2, head.indexOf("Task") + 1, 1, 1) });
+  const res = g.post({ secret: SEC, pull: true, since: base.now });
+  const row = res.pull.tables.tasks.find((t) => t.id === "a1");
+  assert.equal(row.title, "Pool");
+  assert.ok(Number(row.updated) > Number(was.updated), "the hand edit wins over older device edits");
+  // 改的就是 Updated 那一格本身：不再盖一遍
+  const at = Number(row.updated);
+  g.sandbox.editStamp_({ range: sh.getRange(2, head.indexOf("Updated") + 1, 1, 1) });
+  assert.equal(Number(sh.getRange(2, head.indexOf("Updated") + 1).getValue()), at);
+});
+
+// ---- 补记录那条迁移的闸，和 cleanRecords 擦掉 11-09 多补的 ----
+
+test("the record backfill skips pool items and runs only once", () => {
+  const g = load(CODE);
+  g.sandbox.setup();   // 空表：闸已合上
+  g.post({ secret: SEC, push: { rows: { tasks: [
+    { id: "it-1", date: "2026-11-05", title: "L2 vocab", est: 30, status: "done", itemId: "pool-1", projectId: "p1", updated: 1000 },
+    { id: "pl-1", date: "2026-11-05", title: "Quick fix", est: 20, status: "done", updated: 1000 }
+  ] } } });
+  g.sandbox.setup();
+  const by = (id) => g.ss.getSheetByName("Tasks").objects().find((r) => r.ID === id);
+  assert.equal(by("it-1").Times, "", "闸合着：重跑 setup 谁都不补");
+  assert.equal(by("pl-1").Times, "");
+  delete g.props.recordsFixed;   // 就算闸没合上（老世界）……
+  g.sandbox.setup();
+  assert.equal(by("it-1").Times, "", "……计划下勾的项也不补");
+  assert.deepEqual([by("pl-1").Times, by("pl-1")["Actual min"]], ["20m", 20], "老迁移本来的活照旧");
+});
+
+test("cleanRecords wipes what the setup rerun stamped, and nothing older", () => {
+  const g = load(CODE);
+  g.sandbox.setup();
+  g.post({ secret: SEC, push: { rows: { tasks: [
+    { id: "A", date: "2026-11-01", title: "Item ticked", est: 30, status: "done", itemId: "i-a", projectId: "p1", updated: 1000 },
+    { id: "B", date: "2026-11-03", title: "Done untimed", est: 20, status: "done", updated: 1000 },
+    { id: "C", date: "2026-11-02", title: "Item timed", est: 30, status: "done", itemId: "i-c", projectId: "p1", times: "09:00-09:30 30m", actual: 30, updated: 1000 },
+    { id: "E", date: "2025-05-01", title: "Old backfilled", est: 45, status: "done", times: "45m", actual: 45, updated: 1000 },
+    { id: "F", date: "2025-06-01", title: "Old item backfilled", est: 30, status: "done", itemId: "i-f", projectId: "p1", times: "30m", actual: 30, updated: 1000 }
+  ] } } });
+  // 备份 = 重跑 setup 之前的样子；然后手工照老 setup 的样子给 A、B 补上假记录
+  g.ss.getSheetByName("Tasks").copyTo(g.ss).setName("Backup Tasks 2026-11-09");
+  const sh = g.ss.getSheetByName("Tasks"), head = sh.rows[0];
+  const at = (h) => head.indexOf(h) + 1;
+  const rowNo = (id) => { for (let r = 2; r <= sh.getLastRow(); r++) if (String(sh.cell(r, at("ID"))) === id) return r; return 0; };
+  sh.put(rowNo("A"), at("Times"), "30m"); sh.put(rowNo("A"), at("Actual min"), 30);
+  sh.put(rowNo("B"), at("Times"), "20m"); sh.put(rowNo("B"), at("Actual min"), 20);
+  const since = Date.now();
+  g.sandbox.cleanRecords();
+  const by = (id) => sh.objects().find((r) => r.ID === id);
+  assert.deepEqual([by("A").Times, by("A")["Actual min"], by("A").Status], ["", "", "Done"], "补出来的擦掉，Done 留着");
+  assert.deepEqual([by("B").Times, by("B")["Actual min"]], ["", ""]);
+  assert.deepEqual([by("C").Times, by("C")["Actual min"]], ["09:00-09:30 30m", 30], "真计时的不动");
+  assert.deepEqual([by("E").Times, by("E")["Actual min"]], ["45m", 45], "10-28 给老任务补的那批照旧");
+  assert.deepEqual([by("F").Times, by("F")["Actual min"]], ["30m", 30], "10-26 以前的条目任务也照旧");
+  assert.ok(g.ss.getSheets().some((s) => s.name.startsWith("Backup Tasks clean ")));
+  assert.ok(g.props.recordsFixed, "闸顺手合上");
+  // 设备下一次增量拉取就拿到擦干净的 A、B
+  const pulled = g.post({ secret: SEC, pull: true, since }).pull.tables.tasks.map((t) => t.id);
+  assert.ok(pulled.includes("A") && pulled.includes("B"));
+});
+
+test("doGet names the script's rev, for checking a deploy landed", () => {
+  const g = load(CODE);
+  const res = JSON.parse(g.sandbox.doGet().getContent());
+  assert.equal(res.version, 6);
+  assert.match(String(res.rev), /^\d{4}-\d{2}-\d{2}$/);
+});
+
+// 她 2026-12-09 说的「健身拖上日历以后老是丢」：拖到周三 → 挪到周四 → 又挪回周三（或者拖回 Pool 再拖上来）。
+// 以前那一行的 ID 固定是 pd:<计划>:<日期>，周三那个 ID 删过一次，表格就再也不写它了，本机还以为推上去了
+test("a plan dragged back onto a day it left reaches the sheet and survives a full pull", async () => {
+  const store = await import("../js/store.js?drag-back");
+  const g = load(CODE);
+  g.sandbox.setup();
+  const sync = (full = false) => {
+    const out = store.outgoing();
+    const res = g.post({ secret: "CHANGE_ME", pull: true, since: full ? 0 : store.cursor(), push: { rows: out.rows, deletes: out.deletes } });
+    store.pushed(out, res.tables);
+    store.applyPull(res.pull, res.now, { full });
+  };
+  const gym = store.saveProject({ name: "Gym", group: "Fitness", kind: "regular", place: "pool", rule: { min: 60 } });
+  const wed = "2030-01-09", thu = "2030-01-10", fri = "2030-01-11";
+  store.ensureRow(gym, wed); sync();
+  store.moveBlock(gym, wed, thu); sync();
+  store.moveBlock(gym, thu, wed); sync();
+  store.ensureRow(gym, fri); sync();
+  store.blockToPool(gym, fri); sync();
+  store.ensureRow(gym, fri); sync();
+  const onSheet = () => g.ss.getSheetByName("Tasks").objects().filter((r) => r["Project ID"] === gym).map((r) => r.ID).sort();
+  const here = () => store.all("tasks").filter((t) => t.projectId === gym).map((t) => t.id).sort();
+  assert.equal(here().length, 2);
+  assert.deepEqual(onSheet(), here(), "every Gym on the calendar is on the sheet");
+  sync(true);
+  assert.equal(here().length, 2, "and still here after a full pull");
+});
+
+// 她 12-10 说的「电脑上有健身，别的设备都没有」：修好以前被表格拒收的那几行只在电脑上，本机还当推上去了。
+// 每台设备打开新版时换个 ID 重推一次；本来就同步好的那一行，两台设备各换各的，表格里还是只有一条
+test("rows the sheet refused before the fix are sent again once, without doubling rows that were fine", async () => {
+  const g = load(CODE);
+  g.sandbox.setup();
+  const device = async (name) => {
+    const s = await import("../js/store.js?rescue-" + name);
+    const sync = (full = false) => {
+      const out = s.outgoing();
+      const res = g.post({ secret: "CHANGE_ME", pull: true, since: full ? 0 : s.cursor(), push: { rows: out.rows, deletes: out.deletes } });
+      s.pushed(out, res.tables);
+      s.applyPull(res.pull, res.now, { full });
+    };
+    return { ...s, sync };
+  };
+  const pc = await device("pc");
+  const gym = pc.saveProject({ name: "Gym", group: "Fitness", kind: "regular", place: "pool", rule: { min: 60 } });
+  pc.sync();
+  const phone = await device("phone");
+  phone.sync(true);
+  const day = (n) => { const d = new Date(pc.today() + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+  const row = (id, date) => ({ id, date, title: "Gym", est: 60, actual: null, status: "", reason: "", optional: false, deep: false, projectId: gym, group: "Fitness", itemId: "", times: "", desc: "", order: 1, updated: 1 });
+  // 一行好好同步了（两边都有）；一行是旧版拖回删过的那天建的：表格有删除记录，只在电脑上、不在待推送里
+  const fine = "pd:" + gym + ":" + day(1), lost = "pd:" + gym + ":" + day(2);
+  g.post({ secret: "CHANGE_ME", push: { rows: { tasks: [row(fine, day(1))] } } });
+  g.post({ secret: "CHANGE_ME", push: { deletes: [{ table: "tasks", id: lost, at: 5000 }] } });
+  pc.sync(); phone.sync();
+  pc.applyPull({ tables: { tasks: [row(lost, day(2))] }, deleted: [] }, pc.cursor());
+  const ids = (s) => s.all("tasks").filter((t) => t.projectId === gym).map((t) => t.date).sort();
+  const sheet = () => g.ss.getSheetByName("Tasks").objects().filter((r) => r["Project ID"] === gym).map((r) => r.ID).sort();
+  assert.deepEqual([ids(pc), ids(phone)], [[day(1), day(2)], [day(1)]], "before: the second Gym is only on the computer");
+
+  assert.equal(pc.rescueRows(), 2);
+  pc.sync();
+  assert.equal(phone.rescueRows(), 1);
+  phone.sync(); pc.sync(); phone.sync();
+  assert.deepEqual(sheet(), [fine + ":re", lost + ":re"], "both on the sheet, once each");
+  assert.deepEqual([ids(pc), ids(phone)], [[day(1), day(2)], [day(1), day(2)]], "and on both devices");
+  assert.equal(pc.rescueRows(), 0, "only once per device");
+  phone.sync(true); pc.sync(true);
+  assert.deepEqual([ids(pc), ids(phone)], [[day(1), day(2)], [day(1), day(2)]], "a full pull keeps them");
 });
