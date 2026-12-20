@@ -1,21 +1,29 @@
 // 计划的 Pool 和每天那一行（她 2026-10-25 定的「所有计划一个逻辑」）：纯计算，不碰存储。
 // 计划 = 项目下面的一块（Swimming、IELTS）。它的 Pool 是一项项具体的 todo：Items 表一行一项（名字、分区 module、大概分钟 est、顺序），
-// 附加的设置在计划的 rule.items[项 id]：做几次 n（1 = Once，0 = Any）、about N a week、步骤、备注、Later。
+// 附加的设置在计划的 rule.items[项 id]：做几次 n（1 = Once，0 = Any）、about N a week、备注、Later、月份（month，计划开了 rule.months 才管用）。
+// 步骤（steps）2026-11-05 晚并进了备注（她只勾 task，没用过这么细的），新的不再有；已经排到某天的旧任务里的步骤照旧能勾。
 // 某天某计划 = 一行：那天这个计划「没挂项」的任务，整块计时，时间都记在它身上；
 // 拖进那天的项 = 挂着 itemId 的任务，只是便条（大概多久、不计时），Done = 这一次做了；有步骤的，步骤在它的 Description 里（`- [ ] 听力 · 35min`）。
 // 过了那天还没勾的回 Pool（settle）；勾了一半步骤的，勾了的留在那天（标 Delay），剩下的在 Pool 里接着做，算同一次。
 
-import { addDays, startOfWeek } from "./dates.js";
+import { addDays, startOfWeek, diffDays } from "./dates.js";
 import { parseDur, fmtDur } from "./plantext.js";
 
-export const DEFAULT = { n: 1, perWeek: 0, steps: [], note: "", later: false };
+export const DEFAULT = { n: 1, perWeek: 0, steps: [], note: "", later: false, month: "" };
 export const cfgOf = (plan, itemId) => ({ ...DEFAULT, ...(plan?.rule?.items?.[itemId] || {}) });
 export const CONTINUED = "Continued";   // 剩下的步骤已经拖到别的天接着做了：这条 Delay 不再算「回了 Pool 的那次」
 export const BACK = "Back to the pool";
 
 const num = (v) => Number(v) || 0;
-// 大概多久，写在项旁边的短样子：30m、2h、1h45；没写是空
+// 今天页左边那一格、项旁边的大概多久：不到一小时只写数字（30），够一小时写 1h30、3h（她 2026-11-06 定的）；没写是空
+export const estText = (m) => { const v = Math.round(num(m)); return v <= 0 ? "" : v < 60 ? String(v) : Math.floor(v / 60) + "h" + (v % 60 ? String(v % 60).padStart(2, "0") : ""); };
+// 大概多久，写在项旁边的短样子：30m、2h、1h45；没写是空（Pool、计划编辑框里用，那里分钟旁边还有次数，不写 m 分不清）
 export const sizeOf = (m) => { const v = Math.round(num(m)); return v <= 0 ? "" : v < 60 ? v + "m" : Math.floor(v / 60) + "h" + (v % 60 ? String(v % 60).padStart(2, "0") : ""); };
+// 拖到某天默认多久（她 2026-11-17 要的：拖进去不用再改时间）：拖的计划看编辑框里的 Default minutes（rule.min）；
+// 固定星期几的计划没有这一格，用它排的那几天里第一个有分钟数的
+export const planMin = (plan) => { const r = plan?.rule || {}; return plan?.place === "auto" ? num((r.days || []).find((v) => num(v) > 0)) : num(r.min); };
+// Pool 里一项拖出去算多久：自己写了就用自己的，没写用计划的默认
+export const estOf = (item, plan) => num(item?.est) || planMin(plan);
 export const isChore = (t) => String(t?.id || "").startsWith("chore-");
 export const isLine = (t) => Boolean(t?.projectId && t.itemId);
 export const isRow = (t) => Boolean(t?.projectId) && !t.itemId && !isChore(t);
@@ -99,24 +107,67 @@ const active = (p) => !p.status || p.status === "active";
 const byOrder = (a, b) => num(a.order) - num(b.order);
 
 // Pool：每个在用的计划一组——计划自己（拖了 = 那天空的一行），和它还能拖的项（Later 的、做满了的不列），按分区、顺序排
+// 小项目带月份（她 2026-11-05 晚要的）：计划开了 Items have a month（rule.months），一项写了月份（YYYY-MM），
+// 就从那个月的前一个月 1 号起才进 Pool——「提前一个月显示在 pool，我排的时候能看到」。开关关了，月份照存但不管用
+export function waiting(cfg, plan, today) {
+  if (!plan?.rule?.months || !/^\d{4}-\d{2}$/.test(cfg?.month || "")) return false;
+  const [y, m] = cfg.month.split("-").map(Number);
+  return String(today).slice(0, 7) < (m === 1 ? y - 1 + "-12" : y + "-" + String(m - 1).padStart(2, "0"));
+}
+
+// 备注后面接上步骤，一行一个（步骤并进备注时用：粘贴时缩进的那几行、以前存的 steps）；粘贴来的照原文那一行
+export const noteWith = (note, steps) => [note, ...(steps || []).map((s) => s.raw || (s.t + (num(s.min) > 0 ? " · " + fmtDur(s.min) : "")))]
+  .map((x) => String(x || "").trim()).filter(Boolean).join("\n");
+
 export function pool(ctx) {
   return (ctx.projects || []).filter(active).map((plan) => ({
     plan,
-    items: itemsOf(ctx, plan.id).slice().sort(byOrder).map((i) => stateOf(ctx, i)).filter((x) => !x.cfg.later && x.count.left > 0)
+    items: itemsOf(ctx, plan.id).slice().sort(byOrder).map((i) => stateOf(ctx, i)).filter((x) => !x.cfg.later && x.count.left > 0 && !waiting(x.cfg, plan, ctx.today))
   }));
 }
 
-// 计划的 Pool 一共：几项、还要几次（Any 不算）、多久（大概分钟 × 还要几次）、Later 几项
+// 计划的 Pool 一共：几项、还要几次（Any 不算）、多久（大概分钟 × 还要几次）、Later 几项、还没到月份的几项
 export function poolTotals(ctx, plan) {
-  let items = 0, times = 0, min = 0, later = 0;
+  let items = 0, times = 0, min = 0, later = 0, waits = 0;
   for (const i of itemsOf(ctx, plan.id)) {
     const s = stateOf(ctx, i);
     if (s.cfg.later) { later++; continue; }
+    if (waiting(s.cfg, plan, ctx.today)) { waits++; continue; }
     if (s.count.left <= 0) continue;
     items++;
-    if (Number.isFinite(s.count.left)) { times += s.count.left; min += num(i.est) * s.count.left; }
+    if (Number.isFinite(s.count.left)) { times += s.count.left; min += estOf(i, plan) * s.count.left; }
   }
-  return { items, times, min, later };
+  return { items, times, min, later, waiting: waits };
+}
+
+// Projects 页一张计划卡片 / 编辑框头上的数（她 2026-11-22 要的）：
+//   spent 一共记了多久；monthDays 这个月做过几天（勾了 Done 或记了时间，同一天算一次）；
+//   Pool：total 一共几次（不算 Later、Any，等月份的也算）、done 做完几次、left 还要几次（含等月份的）、waiting 几项等月份、pick 几项 Any 还能挑、later 几项 Later、items 几项；
+//   due 截止日（计划的 deadline）、start 开始（计划的 start，没写用最早一条任务那天）、pace 按日子今天该到哪（0–1，有开始和截止才有）、dayN / dayM 第几天 / 一共几天
+export function planCard(ctx, plan) {
+  const today = ctx.today, ts = (ctx.tasks || []).filter((t) => t.projectId === plan.id);
+  const spent = ts.reduce((a, t) => a + num(t.actual), 0), m0 = String(today).slice(0, 8) + "01";
+  const monthDays = new Set(ts.filter((t) => t.date >= m0 && t.date <= today && (num(t.actual) > 0 || t.status === "done")).map((t) => t.date)).size;
+  let total = 0, done = 0, left = 0, waits = 0, pick = 0, later = 0, items = 0;
+  for (const i of itemsOf(ctx, plan.id)) {
+    items++;
+    const s = stateOf(ctx, i);
+    if (s.cfg.later) { later++; continue; }
+    const w = waiting(s.cfg, plan, today);
+    if (w) waits++;
+    if (s.cfg.n > 0) { total += s.cfg.n; done += Math.min(s.count.done, s.cfg.n); left += Math.max(0, s.count.left); }
+    else if (!w) pick++;
+  }
+  const due = /^\d{4}-\d{2}-\d{2}$/.test(plan.deadline || "") ? plan.deadline : "";
+  const first = ts.map((t) => t.date).filter(Boolean).sort()[0] || "";
+  const start = /^\d{4}-\d{2}-\d{2}$/.test(plan.start || "") ? plan.start : first;
+  let pace = null, dayN = 0, dayM = 0;
+  if (due && start && due > start) {
+    dayM = diffDays(start, due) + 1;
+    dayN = Math.min(dayM, Math.max(0, diffDays(start, today) + 1));
+    pace = Math.min(1, Math.max(0, diffDays(start, today) / diffDays(start, due)));
+  }
+  return { spent, monthDays, total, done, left, waiting: waits, pick, later, items, due, start, pace, dayN, dayM };
 }
 
 // ---------- 每天那一行 ----------
@@ -125,10 +176,13 @@ export function poolTotals(ctx, plan) {
 export const isContainer = (ctx, t) => isRow(t) && (idx(ctx).byDate.get(t.date) || []).some((x) => x.projectId === t.projectId && x.itemId);
 
 export const rowOn = (ctx, planId, date) => (idx(ctx).byDate.get(date) || []).filter((t) => t.projectId === planId && isRow(t)).sort(byOrder)[0] || null;
-// 新的一行的 ID：pd:<计划>:<日期>；被挪走的那一行还占着这个 ID 就加后缀
-export function rowId(planId, date, taken) {
-  let id = "pd:" + planId + ":" + date, n = 2;
-  while (taken(id)) id = "pd:" + planId + ":" + date + ":" + n++;
+// 新的一行的 ID：pd:<计划>:<日期>:<随机>，每次新建都不一样。
+// 以前固定是 pd:<计划>:<日期>：那一行是 generated（改动时间 1），这个 ID 删过一次（拖到别的天、拖回 Pool、过了那天空着被清掉），
+// 表格里就有一条比 1 晚的删除记录，之后再拖回这天建的同一个 ID 表格一律不写（见 Code.gs 的 upsert_），本机却当推上去了——
+// 别的设备看不到，下次整表重拉本机也没了（她 2026-12-09 说的「健身拖上日历以后老是丢」）
+export function rowId(planId, date, taken, rand = () => Math.random().toString(36).slice(2, 8)) {
+  let id;
+  do id = "pd:" + planId + ":" + date + ":" + rand(); while (taken(id));
   return id;
 }
 

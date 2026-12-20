@@ -47,7 +47,7 @@
 
 /* 分段开关：选中的那块滑过去 */
 .mn .mn-seg { position: relative; flex: none; display: flex; padding: 3px; border-radius: 11px; background: var(--mn-fill); box-shadow: var(--mn-hair); }
-.mn .mn-seg > i { position: absolute; top: 3px; bottom: 3px; left: 3px; width: 0; border-radius: 9px; background: var(--mn-pri); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .14); transition: left .28s var(--mn-spring), width .28s var(--mn-spring); }
+.mn .mn-seg > i { position: absolute; top: 3px; bottom: 3px; left: 3px; width: 0; border-radius: 9px; background: var(--mn-pri); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .14); transform-origin: 0 50%; }   /* 滑过去是 js 里只动 transform（seg） */
 .mn .mn-seg > button { all: unset; position: relative; z-index: 1; flex: 1; padding: 6px 0; text-align: center; font-size: 13px; color: var(--mn-mute); cursor: pointer; transition: color .25s; }
 .mn .mn-seg > button.on { color: var(--mn-pri-ink); }
 
@@ -149,20 +149,19 @@
 .mn .mn-card.mn-card-hl .v { font-size: 19px; font-weight: 600; color: var(--mn-blue); }
 /* Budget Left 那个数后面的「· 69%」（剩下几成） */
 .mn .mn-kp::before { content: "·"; margin: 0 .3em; color: var(--mn-mute); }
-.mn .mn-up { margin-left: 4px; padding: 0 5px; border-radius: 999px; background: var(--mn-fill2); font: 600 9px/1.6 var(--num); letter-spacing: .07em; text-transform: uppercase; }   /* 提前记的、日期还没到（已经算进合计） */
+.mn .mn-up { margin-left: 4px; padding: 0 5px; border-radius: 999px; background: var(--mn-fill2); font: 600 11px/1.3 var(--num); }   /* 提前记的、日期还没到（已经算进合计） */
 .mn .mn-track { height: 4px; border-radius: 2px; background: var(--mn-trk); overflow: hidden; }
-.mn .mn-track > i { display: block; height: 100%; width: 0; background: var(--mn-blue); transition: width .52s var(--mn-enter); }
 .mn .mn-track > i.over { background: var(--mn-orange); }
 /* 快慢杠（Budget left、Spent）：两头 = 之前六个月到同一天最少 / 最多，正中间那条竖线 = 平时，点 = 这一期到今天为止（超了预算 = 橙）。
    没有可比的时候点藏起来，竖线也不画；小字不是平时的速度（.mn-pace）时用墨色，不加别的颜色 */
-.mn .mn-range { position: relative; overflow: visible; background: var(--mn-rng); }
+.mn .mn-range { position: relative; overflow: visible; container-type: inline-size; background: var(--mn-rng); }
 .mn .mn-range::before { content: ""; position: absolute; left: 50%; top: -3px; width: 2px; height: 10px; margin-left: -1px; border-radius: 1px; background: var(--mn-mute); }
 .mn .mn-range:has(> b[hidden])::before { display: none; }
 .mn :is(.mn-meta, .sp-ks).mn-pace { color: var(--mn-ink); }
 /* Income、Balance 合成最后一张（她 11-01 晚说的）：没有横杠，两行「名字 数」，数靠右、小数点对齐 */
 .mn .mn-card.mn-card-io { display: grid; grid-template-columns: auto auto; align-content: center; align-items: baseline; gap: 10px 14px; }
 .mn .mn-card-io .v { justify-self: end; }
-.mn .mn-range > b { position: absolute; top: 50%; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%; background: var(--mn-blue); box-shadow: 0 0 0 2px var(--mn-ring); transition: left .62s var(--spring-pop), background-color .3s; }   /* 换期时点弹着滑到新位置（只改 left，元素不重建） */
+.mn .mn-range > b { position: absolute; top: 50%; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%; background: var(--mn-blue); box-shadow: 0 0 0 2px var(--mn-ring); left: 0; transform: translateX(calc(var(--x, .5) * 100cqw)); transition: transform .62s var(--spring-pop), background-color .3s; }   /* 换期时点弹着滑到新位置（js 只改 --x = 0–1，元素不重建；100cqw = 横杠的宽，只动 transform） */
 .mn .mn-range > b.over { background: var(--mn-orange); }
 .mn .mn-sect { margin-top: 22px; font-size: 15px; font-weight: 500; }
 .mn .mn-bk { border-bottom: 1px solid var(--mn-line); }
@@ -337,12 +336,12 @@
 .spend .sp-tnav h2 { min-width: 0; padding: 0 2px; white-space: nowrap; }
 .spend .sp-tnav .sp-nb { padding: 2px 9px; font-size: 19px; line-height: 1.2; }
 .spend .sp-now[hidden] { display: none; }
-.spend .sp-up { margin-left: 6px; padding: 1px 6px; border-radius: 999px; background: var(--sp-a08); font: 600 9.5px/1.5 var(--num); letter-spacing: .07em; text-transform: uppercase; color: var(--mn-mute); vertical-align: 1px; }
+.spend .sp-up { margin-left: 6px; padding: 1px 6px; border-radius: 999px; background: var(--sp-a08); font: 600 11px/1.3 var(--num); color: var(--mn-mute); vertical-align: 1px; }
 .spend .sp-status { margin: 4px 0 0; font-size: 12px; color: var(--mn-mute); }
 .spend .sp-status.bad { color: var(--mn-orange); }
 .spend .sp-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .spend .sp-seg { position: relative; display: inline-flex; padding: 2px; border-radius: 999px; background: var(--sp-a08); }
-.spend .sp-seg > i { position: absolute; top: 2px; bottom: 2px; left: 2px; width: 0; border-radius: 999px; background: var(--mn-pri); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .16); transition: left .28s var(--mn-spring), width .28s var(--mn-spring); }
+.spend .sp-seg > i { position: absolute; top: 2px; bottom: 2px; left: 2px; width: 0; border-radius: 999px; background: var(--mn-pri); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .16); transform-origin: 0 50%; }   /* 滑过去是 js 里只动 transform（segTo） */
 .spend .sp-seg > button { all: unset; position: relative; z-index: 1; padding: 4px 11px; border-radius: 999px; font: 600 12.5px/1.4 var(--body); color: var(--sp-soft); cursor: pointer; transition: color .2s; }
 .spend .sp-seg > button.on { color: var(--mn-pri-ink); }
 .spend .sp-nb { all: unset; padding: 4px 9px; border-radius: 999px; font: 600 13px/1.4 var(--body); color: var(--sp-softer); cursor: pointer; transition: background .15s, opacity .15s; }
@@ -375,7 +374,7 @@
 .spend .sp-kio .sp-kv { justify-self: end; font-size: 19px; font-weight: 500; white-space: nowrap; }
 .spend .sp-kpi + .sp-kpi { border-left: 1px solid var(--sp-line); }
 .spend .sp-kpi:first-child { padding-left: 0; }
-.spend .sp-kl { font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--mn-mute); }
+.spend .sp-kl { font-size: 11px; font-weight: 600; color: var(--mn-mute); }
 .spend .sp-kvw { align-self: flex-start; display: flex; align-items: baseline; max-width: 100%; font-size: 24px; font-weight: 500; white-space: nowrap; }
 /* Budget left：剩下的钱 · 剩下几成（她 10-22 要的）。格子窄了字跟着缩：9.5cqi 差不多正好放下「$12,345.67 · 100%」这么长，最小 14px */
 .spend .sp-kpi[data-k="left"] .sp-kvw { font-size: clamp(14px, 9.5cqi, 24px); }
@@ -419,7 +418,7 @@
 .spend .sp-table th, .spend .sp-table td { padding: 8px 10px; text-align: left; vertical-align: middle; }
 .spend .sp-table :is(th, td):first-child { padding-left: 0; }
 .spend .sp-table :is(th, td):last-child { padding-right: 0; }
-.spend .sp-table thead th { padding-top: 6px; padding-bottom: 7px; font: 600 11px var(--body); letter-spacing: .08em; text-transform: uppercase; color: var(--mn-mute); border-bottom: 1px solid var(--sp-line); }
+.spend .sp-table thead th { padding-top: 6px; padding-bottom: 7px; font: 600 11px var(--body); color: var(--mn-mute); border-bottom: 1px solid var(--sp-line); }
 .spend .sp-table .r { text-align: right; }
 .spend .sp-table .c, .spend .sp-table .n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .spend .sp-table td.n { color: var(--sp-soft); }
@@ -481,7 +480,7 @@
 .spend .sp-cv { font-size: 13px; text-align: right; }
 .spend .sp-cp { font-size: 11px; text-align: right; color: var(--mn-mute); }
 .spend .sp-cb { position: absolute; left: 8px; right: 8px; bottom: 5px; height: 2px; border-radius: 1px; background: var(--sp-a07); }
-.spend .sp-cb::after { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: var(--w); border-radius: inherit; background: var(--mn-blue); transition: width .52s var(--mn-enter); }
+.spend .sp-cb::after { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: var(--w); border-radius: inherit; background: var(--mn-blue); }
 .spend .sp-cb.in::after { background: var(--mn-green); }
 .spend .sp-cat.on { background: rgba(76, 114, 216, .2); box-shadow: inset 0 0 0 1px rgba(76, 114, 216, .55); }
 @media (hover: hover) { .spend .sp-cat:not(.on):hover { background: var(--sp-a05); } }
@@ -515,23 +514,23 @@
 @media (hover: hover) { .sp-set .mtable .sp-cin:hover { border-color: var(--line); } }
 .sp-set .mtable .sp-cin:focus { border-color: var(--edge); background: var(--bg); }
 .sp-set tr.dim td { opacity: .55; }
-.sp-set .sp-warn { color: var(--warn); }
+.sp-set .sp-warn { color: var(--warn-text); }
 .sp-set .sp-expm { min-width: 120px; text-align: center; }
 .sp-set .sp-md { max-height: 220px; margin: 10px 0 0; padding: 10px 12px; overflow: auto; border-radius: 10px; background: var(--surface); font: 11px/1.5 "JetBrains Mono", monospace; white-space: pre-wrap; }
 .sp-set .sp-imp { width: 100%; font: 12px/1.5 "JetBrains Mono", monospace; }
-.sp-set .sp-sets.bad { color: var(--warn); }
+.sp-set .sp-sets.bad { color: var(--warn-text); }
 .sp-set .sp-role { padding: 3px 8px; font-size: 12.5px; }
 
 /* 系统要求减少动态：不挪、不转、不弹，淡入淡出和颜色变化留着（状态变了还看得出来） */
 @media (prefers-reduced-motion: reduce) {
-  .mn *, .mn-phone .mn-curtain, #mn-live, #mn-drop i { transition-property: opacity, color, background-color, border-color, box-shadow !important; animation: none !important; }
+  :root:not(.motion-on) :is(.mn *, .mn-phone .mn-curtain, #mn-live, #mn-drop i) { transition-property: opacity, color, background-color, border-color, box-shadow !important; animation: none !important; }
 }
 
 /* ---------- 白天（6–18 点，和苦昼短一样跟着钟点）：手机拉下来的面板、电脑 Spending 页都是白纸 ----------
    她 2026-11-01 说的：手机也以六点为边界出现黑白两版，和电脑同步（电脑那块白纸是她挑的 A）。夜里照旧是黑的。
    墨色字，记账的钴蓝 / 橙 / 青绿调深一点（白底上才读得清）；从岛里流出来的黑水滴（#mn-goo、#mn-drop）和岛上那颗小药丸（#mn-live）是岛的一部分，白天也是黑的 */
 [data-theme="light"] .mn:is(.mn-phone, .spend) {
-  --mn-ink: #0B0B0B; --mn-mute: #74747C; --mn-line: #E5E5DF; --mn-fill: rgba(11, 11, 11, .05); --mn-hair: none;
+  --mn-ink: #0B0B0B; --mn-mute: #6E6E76; --mn-line: #E5E5DF; --mn-fill: rgba(11, 11, 11, .05); --mn-hair: none;
   --mn-blue: #2F52B8; --mn-orange: #D46A16; --mn-green: #23877D; --mn-pri: #2F52B8; --mn-pri-ink: #F6F0E2;
   --mn-bud: rgba(47, 82, 184, .12); --mn-base: rgba(35, 135, 125, .24);
   --mn-bg: #FFFFFF; --mn-soft: #55555C; --mn-ink2: #1F1F24; --mn-faint: #A3A3AA; --mn-dim: #A3A3AA; --mn-mo: #55555C; --mn-zero: #C9C9C2; --mn-bar0: #E4E4DE; --mn-axis: #74747C;
@@ -546,3 +545,86 @@
    下摆加一道淡影，白面板落在浅色的页面上才看得出前后 */
 [data-theme="light"] .mn-phone .mn-veil { background: rgba(11, 11, 11, .12); -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px); }
 [data-theme="light"] .mn-phone .mn-hem { filter: drop-shadow(0 4px 7px rgba(11, 11, 11, .13)); }
+
+/* ---------- All years（Spending 页 Month / Year 旁边第三个，js/ui/spending.js 的 renderLife；她 2026-11-26 要的，照 dataviz 那套规矩）----------
+   一条中轴：上面每年的收入是灰的柱子（她挑的：白天深灰、夜里浅白），下面每年的支出是记账平常的钴蓝。
+   柱子最宽 24px、贴轴那头方、另一头 4px 圆角，和轴之间各留 1px；结余是一条铅笔画的青绿线（3.6px，SVG 滤镜让边抖一点、带颗粒，再错开描一道细的）（白天 #0A8F80、夜里 #2FB3A3，和钴蓝放一起色弱也分得开，跑过 dataviz 的检查），
+   点 r=4、外面一圈 2px 底色；只在最后一年旁边写数（字是墨色）。
+   刻度只写倍数（×1 = 基准年一年的开销），网格是 1px 细实线、很淡，中轴深一点；字都是字的颜色，不用柱子的颜色。
+   底色一段段是住在哪（隔一段深一点，左上角地名）；最底下年份，再下面一行灰色小字是那一年的 CPI。基准年以前（房租没记全）：柱子淡、那截线是虚的。
+   停在一年上：那一列铺一层淡光，旁边浮起磨砂的一张小卡，写真实的数。 */
+.spend { --life-inc: #D6D6DE; --life-bal: #2FB3A3; }
+[data-theme="light"] .spend { --life-inc: #5A5A62; --life-bal: #0A8F80; }   /* 收入：白天深灰、夜里浅白（她 2026-11-26 改的）；结余的线就不能再用墨色了（压在灰白的柱子上看不见），换成青绿 */
+.spend .sp-life { display: none; margin-top: 18px; }
+.spend.life .sp-life { display: block; }
+.spend.life :is(.sp-kpis, .sp-body, .sp-find, .sp-nb[data-act="prev"], .sp-nb[data-act="next"]) { display: none; }
+/* 最上面那个数：从第一笔账起一共结余多少（和 Budget left 那一排的大数字一个样子），底下一行小字是收入、支出和换算的说明 */
+.spend .sp-ltotal { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; margin: 0 0 20px; padding: 14px 0 16px; border-top: 1px solid var(--sp-line); border-bottom: 1px solid var(--sp-line); }
+.spend .sp-ltotal .sp-kl { flex-basis: 100%; }
+.spend .sp-ltv { font-size: 24px; font-weight: 500; white-space: nowrap; }
+.spend .sp-lts { font-size: 11px; color: var(--mn-mute); }
+.spend .sp-lfig figcaption { align-items: flex-start; }
+.spend .sp-legend .ic { background: var(--life-inc); }
+.spend .sp-legend .ou { background: var(--mn-blue); }
+.spend .sp-legend .bl { width: 16px; height: 2px; border-radius: 1px; background: var(--life-bal); }
+.spend .sp-legend .sp-link { font-size: 11px; }
+.spend .sp-lwrap { position: relative; }
+.spend .sp-lchart { height: auto; cursor: default; outline-offset: 4px; }
+.spend .sp-lchart:focus-visible { outline: 1.5px solid var(--mn-blue); border-radius: 8px; }
+.spend .sp-lband { fill: transparent; }
+.spend .sp-lband.alt { fill: var(--mn-fill2); }
+.spend .mn-chart .sp-lplace { fill: var(--mn-mute); font-weight: 600; }
+.spend .sp-lgrid { stroke: var(--mn-trk); stroke-width: 1; shape-rendering: crispEdges; }
+.spend .mn-chart .sp-lax { text-anchor: end; }
+.spend .sp-laxis { stroke: color-mix(in srgb, var(--mn-ink) 45%, transparent); stroke-width: 1; shape-rendering: crispEdges; }
+.spend .sp-linc { fill: var(--life-inc); }
+.spend .sp-lout { fill: var(--mn-blue); }
+.spend :is(.sp-linc, .sp-lout).early { opacity: .4; }
+.spend .sp-bl { fill: none; stroke: var(--life-bal); stroke-width: 3.6; stroke-linecap: round; stroke-linejoin: round; }
+.spend .sp-bl2 { fill: none; stroke: var(--life-bal); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; opacity: .55; }
+.spend .sp-pencil .early { opacity: .65; }
+.spend .sp-pencil .early :is(.sp-bl, .sp-bl2) { stroke-dasharray: 7 7; }
+.spend .sp-bd { fill: var(--life-bal); stroke: var(--mn-bg); stroke-width: 2; }
+.spend .mn-chart .sp-lend { fill: var(--mn-ink); font: 600 11px "JetBrains Mono", ui-monospace, monospace; }
+.spend .mn-chart .sp-lyr { text-anchor: middle; }
+.spend .mn-chart .sp-lyr.base { fill: var(--mn-ink); font-weight: 600; }
+.spend .mn-chart .sp-lcpi { text-anchor: middle; fill: var(--mn-faint); }
+.spend .sp-lcol { fill: var(--mn-tap); pointer-events: none; }
+.spend .sp-lhit { fill: transparent; }
+.spend .sp-lnote { margin: 10px 0 0; font-size: 11px; line-height: 1.6; color: var(--mn-mute); }
+.spend .sp-lnote .sp-link, .spend .sp-empty .sp-link { all: unset; color: var(--mn-blue); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+/* 停在一年上浮起来的那张小卡：磨砂玻璃（和日历、币种菜单同一种），数靠右等宽 */
+.spend .sp-ltip { position: absolute; top: 34px; z-index: 2; min-width: 250px; max-width: 360px; padding: 10px 12px; border-radius: 12px; background: var(--mn-glass3); -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px); box-shadow: 0 0 0 1px var(--mn-edge), 0 10px 28px var(--mn-lift); pointer-events: none; }
+.spend .sp-ltip[hidden] { display: none; }
+.spend .sp-lth { display: flex; align-items: baseline; gap: 10px; margin: 0 0 6px; }
+.spend .sp-lth b { font-size: 15px; font-weight: 500; }
+.spend .sp-lth span { font-size: 11px; color: var(--mn-mute); }
+.spend .sp-ltip table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.spend .sp-ltip th { padding: 3px 12px 3px 0; text-align: left; font-weight: 500; font-size: 11px; color: var(--mn-mute); white-space: nowrap; }
+.spend .sp-ltip td { padding: 3px 0; text-align: right; white-space: nowrap; }
+.spend .sp-ltip td.sp-lx { padding-left: 12px; color: var(--mn-mute); font-size: 11px; }
+.spend .sp-ltip tr.bal th, .spend .sp-ltip tr.bal td:not(.sp-lx) { padding-top: 6px; border-top: 1px solid var(--mn-line2); color: var(--mn-ink); font-weight: 600; }
+.spend .sp-ltip .sw { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 2px; vertical-align: 0; }
+.spend .sp-ltip .sw.in { background: var(--life-inc); }
+.spend .sp-ltip .sw.out { background: var(--mn-blue); }
+.spend .sp-ltip .sw.bal { width: 10px; height: 2px; border-radius: 1px; vertical-align: 3px; background: var(--life-bal); }
+.spend .sp-lmiss { color: var(--mn-mute); font-family: inherit; font-size: 11px; }
+.spend .sp-lcp { margin: 8px 0 0; font-size: 11px; line-height: 1.5; color: var(--mn-mute); }
+.sp-set .sp-ytab td { vertical-align: middle; }
+.sp-set .sp-yt { width: 100%; min-width: 220px; }
+.sp-set .sp-yt.bad { border-color: var(--warn); }
+.sp-set .sp-yn { width: 64px; }
+.sp-set .sp-ybase td:first-child { font-weight: 700; }
+.sp-set .sp-ych { margin: 18px 0 4px; font-size: 13px; }
+.sp-set .sp-ycheck td { vertical-align: middle; }
+.sp-set .sp-ycheck .btn { padding: 4px 10px; font-size: 12.5px; }
+
+/* ---------- 手机拉下来的记账：好点一点（她 2026-11-27：好点、少误触、字大一点）----------
+   面板自己的字照旧四档（22 / 15 / 13 / 11），只把小按钮的点的范围撑开：画出来的不变，::after 往外撑到 44；
+   ‹ › 和右上的三个图标之间本来就空着，撑开以后也不会互相碰到。 */
+.mn-phone :is(.mn-ic, .mn-curb) { position: relative; }   /* .mn-now 本来就是 absolute 的，不动它 */
+.mn-phone .mn-ic::after { content: ""; position: absolute; inset: -6px -4px; }
+.mn-phone .mn-ic.mn-sm::after { inset: -8px; }
+.mn-phone .mn-curb::after { content: ""; position: absolute; inset: -11px -6px; }
+.mn-phone .mn-now::after { content: ""; position: absolute; inset: -8px; }
+.mn-phone .mn-seg > button { padding: 9px 0; }

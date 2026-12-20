@@ -14,7 +14,7 @@ import * as S from "../stats.js";
 import * as E from "../engine.js";
 import { esc, on, icon } from "../dom.js";
 import { fmtHours, fmtShort, fmtDay, WEEKDAYS, MONTHS, MONTHS_LONG, weekday, addDays, diffDays, quarterOf } from "../dates.js";
-import { groupsOf } from "./common.js";
+import { groupsOf, showChartTip, hideChartTip } from "./common.js";
 import { hourLabel, REST_BLOCK, COMMUTE_BLOCKS } from "../day.js";
 import { neon } from "../groups.js";
 
@@ -89,6 +89,9 @@ function delta(cur, prev, fmt, goodUp = true) {
   return '<span class="delta ' + (up === goodUp ? "good" : "bad") + '">' + (up ? "▲ " : "▼ ") + fmt(Math.abs(d)) + " vs " + PREV[kind] + "</span>";
 }
 
+// 卡片说明只留一行（她 2026-11-22 要的视觉层级）：长的放进标题旁边的「?」，停上去或 Tab 到才显示（css 的 .st-q）
+const qmark = (long) => ' <span class="st-q" tabindex="0" role="note" aria-label="' + esc(long) + '" data-tip="' + esc(long) + '">?</span>';
+
 function tile(label, value, sub, dlt = "") {
   return '<div class="tile"><p class="tl">' + label + '</p><p class="tv">' + value + "</p>" + (sub ? '<p class="ts">' + sub + "</p>" : "") + dlt + "</div>";
 }
@@ -97,11 +100,27 @@ function tile(label, value, sub, dlt = "") {
 // 深度平均一天多少（「deep ~0.7h/d」）。右边的两个数和左边一个样子：一共多久和 Build 那个数同色（白天钴蓝、夜里青柠），deep 和左边的 deep 一样亮（她 11-01 定的；10-31 换掉了原来的 All，
 // 全部记了多久、没记的挪到饼图底下那一行）。b、bp = 只看 Build 的这一段和上一段，w = Work、Chores 合起来的这一段（{ name: "Work + Chores", spent, deep }，
 // 这段时间都没有就不写右边）；没有 Build 就只有全部那一半（带比上一段）
-function timeStrip(s, p, b, bp, name, w) {
+function timeStrip(s, p, b, bp, name, w, goal = "") {
   const n = (v, cls = "") => '<b class="num' + (cls ? " " + cls : "") + '">' + fmtHours(v) + "</b>";
-  if (!b) return '<div class="st-strip"><span>All ' + n(s.spent) + ' <span class="ss-m">· ◆ ' + fmtHours(s.deep) + (s.days ? " · ~" + fmtHours(s.avgSpent) + " a day" : "") + "</span></span>" + delta(s.spent, p.spent, fmtHours) + "</div>";
-  return '<div class="st-strip"><span>' + esc(name) + " " + n(b.spent, "ss-b") + "</span><span>◆ deep " + n(b.deep) + "</span>" + delta(b.spent, bp.spent, fmtHours) +
-    (w && w.spent > 0 ? '<span class="ss-all">' + esc(name) + " + " + esc(w.name) + " " + n(b.spent + w.spent, "ss-b") + (b.days ? ' (deep <b class="num">~' + fmtHours((b.deep + w.deep) / b.days) + "/d</b>)" : "") + "</span>" : "") + "</div>";
+  if (!b) return '<div class="st-strip"><span>All ' + n(s.spent) + ' <span class="ss-m">· ◆ ' + fmtHours(s.deep) + (s.days ? " · ~" + fmtHours(s.avgSpent) + " a day" : "") + "</span></span>" + delta(s.spent, p.spent, fmtHours) + goal + "</div>";
+  // 她 2026-11-22 要的视觉层级：Build 这一段一共多久是这一页的主数字，deep 和环比在旁边小字
+  return '<div class="st-strip st-hero"><span class="ss-hero"><b class="num ss-b ss-big">' + fmtHours(b.spent) + "</b> " + esc(name) + "</span><span>◆ deep " + n(b.deep) + "</span>" + delta(b.spent, bp.spent, fmtHours) +
+    (w && w.spent > 0 ? '<span class="ss-all">' + esc(name) + " + " + esc(w.name) + " " + n(b.spent + w.spent, "ss-b") + (b.days ? ' (deep <b class="num">~' + fmtHours((b.deep + w.deep) / b.days) + "/d</b>)" : "") + "</span>" : "") + goal + "</div>";
+}
+
+// 本月目标（她 2026-11-05 要的，「一个很临时的限定窗口」）：只在 Month、看的是这个月时出现；存 Settings 的 month-goal = { month, hours }，
+// 过了这个月就当没设，不往下带。gap 按进度算（js/stats.js 的 monthGap），看的是本月 1 号到今天 Build + Work + Chores 全部记下的，
+// 不跟筛选和 Deep only 走（目标定的是总量）。输入框只有一条底线，改完离开或回车就存，清空 = 不要了。
+// 用 text 不用 number：同步重画时要把光标放回原处（js/main.js 的 restoreKeep），number 框放不回去，会跳到最前面
+function goalHTML(c) {
+  const ym = c.today.slice(0, 7), saved = store.setting("month-goal", null);
+  const hours = saved?.month === ym ? Number(saved.hours) || 0 : 0;
+  const names = S.coreGroups(c);
+  const done = names.reduce((a, x) => a + S.summarize(S.onlyGroup(c, x), ym + "-01", c.today).spent, 0);
+  const { gap } = S.monthGap(hours * 60, done, c.today);
+  // 只写 gap（她 2026-11-30：gap 本身就是和预期进度的差，不要细条和竖线）；停上去看做了多少 / 目标
+  return '<span class="ss-goal">' + MONTHS[Number(ym.slice(5)) - 1] + ' goal <input class="ss-goal-in num" type="text" inputmode="decimal" autocomplete="off" data-keep="st-goal" value="' + (hours || "") + '" aria-label="This month\'s goal in hours">h' +
+    (hours ? ' · gap <b class="num ss-gap' + (gap < 0 ? " neg" : "") + '" title="' + fmtHours(done) + " of " + fmtHours(hours * 60) + ' done">' + (gap < 0 ? "−" : "+") + fmtHours(Math.abs(gap)) + "</b>" : "") + "</span>";
 }
 
 // 柱子 / 热力图右上角：Build | All
@@ -284,7 +303,7 @@ function heatHTML(c, s, by, seg = "") {
   const timed = heatGrid.reduce((a, x) => a + x.hours.reduce((b, v) => b + v, 0), 0);
   tips.wday = order.map((wd) => { const r = s.byWeekday[wd]; return { title: WEEKDAYS[wd] + " · " + r.days + " day" + (r.days === 1 ? "" : "s"),
     rows: [["a day on average", fmtHours(r.avg), "ln"], ...r.parts.map((x) => [x.name || "No project", fmtHours(x.avg), "sw", paint(x)])] }; });
-  return '<section class="card heatcard"><header class="heat-head"><h3>When you worked</h3>' + seg + '</header><p class="lede">Average minutes timed in each hour, from 6:00. The colour is what that hour mostly went to — a blend when it was shared. Only time with a start and end counts. Point at a weekday for its daily average.</p>' +
+  return '<section class="card heatcard"><header class="heat-head"><h3>When you worked' + qmark("Average minutes timed in each hour, from 6:00. The colour is what that hour mostly went to — a blend when it was shared. Only time with a start and end counts. Point at a weekday for its daily average.") + "</h3>" + seg + '</header><p class="lede">Minutes timed in each hour.</p>' +
     (timed ? heatRows("heat", order.map((wd, k) => ({ label: WEEKDAYS[wd], hours: byWd[wd].hours, parts: byWd[wd].parts, what: "average", wdI: k }))) : '<p class="empty">No timed sessions in this period.</p>') +
     (timed ? '<details class="heat-weeks"' + (weeksOpen ? " open" : "") + '><summary>Week by week</summary><div data-heat-weeks>' + (weeksOpen ? weeksHTML() : "") + "</div></details>" : "") + "</section>";
 }
@@ -302,7 +321,7 @@ function projectsHTML(c, s) {
   const rows = S.projectRows(c, s.from, s.last);
   if (!rows.length) return "";
   const times = (r) => (r.n ? r.done + " / " + r.n : r.done ? String(r.done) : "—");
-  return '<section class="card wide"><h3>Plans</h3><p class="lede">Done = times ticked off in each plan\'s pool (out of how many it holds); spent = the time logged on it, all of it and in this period.</p>' +
+  return '<section class="card wide"><h3>Plans' + qmark("Done = times ticked off in each plan's pool (out of how many it holds); spent = the time logged on it, all of it and in this period.") + '</h3><p class="lede">Times done and time spent on each plan.</p>' +
     '<div class="table-wrap"><table class="ptable"><thead><tr><th>Plan</th><th>Done</th><th>Spent</th><th>This period</th></tr></thead><tbody>' +
     groupsOf(rows.map((r) => r.p)).map((g) => {
       const rs = g.subs.map((p) => rows.find((r) => r.p === p));
@@ -317,7 +336,7 @@ function projectsHTML(c, s) {
 }
 
 // ---------- 时间去向：一天 24 小时的饼图 ----------
-// 粗的那圈从 12 点顺时针：各项目 → 没挂计划 → 筛选之外的 → 没记的 → Leisure（停在 12 点左边，S.ringOrder；她 10-31 定的）；外面细的一圈 = 每个项目里深度的那段。
+// 粗的那圈 12 点是分界线：顺时针 各项目 → 没挂计划 → 睡觉（锁死 8 小时）→ 吃饭洗澡 → 筛选之外的 → 没记的；逆时针从 12 点往回是 Leisure（S.ringOrder；她 2026-11-29 定的）；外面细的一圈 = 每个项目里深度的那段。
 // 右边的图例照旧按大类清单的顺序（Build、Work、Friends、Leisure…），On the side 那行紧跟在 Leisure 下面。
 // 项目的颜色和圆盘是一套（js/ui/sun.js）：项目颜色的霓虹版（js/groups.js 的 neon），自己另选的颜色没有霓虹版就调亮（.boost）；
 // 白天底下垫一版错开的藏青，夜里发光（样子在 css 里的 .slice.ink）。
@@ -355,7 +374,7 @@ function hazeHTML(haze, total, mid, color) {
     (still ? "" : arc("haze-glint", glint, mid - glint, ' style="--from:' + (-(mid - glint)).toFixed(3) + ";--to:" + (-at).toFixed(3) + ";--dur:" + Math.max(2.2, Math.min(4.5, 1.8 + len / 8)).toFixed(1) + 's"')) + "</g>";
 }
 
-// 睡觉、吃饭（hidden）算在 24 小时里、不画也不列：剩下的各片铺满一圈（角度按 shown 放大），百分比照旧是占整天的多少
+// 一圈就是整天：睡觉、吃饭洗澡 2026-11-29 起也画出来（以前不画，剩下的各片按 shown 放大铺满）。图例里这两行跟在各项目后面、Everything else / Untracked 前面，和圈上一样
 function pieHTML(c, s, rest, haze = null, filtered = false) {
   const pie = S.clockPie(c, s, { rest, filtered });
   const life = S.lifeOf(c);
@@ -364,7 +383,10 @@ function pieHTML(c, s, rest, haze = null, filtered = false) {
   const leisPlans = new Set(c.projects.filter((p) => groupName(p) === leis).map((p) => p.name));
   const isLeis = (x) => Boolean(leis) && ["project", "none", "more"].includes(x.kind) &&
     (only === "g:" + leis || (x.kind !== "more" && (x.name === leis || (picks.size > 0 && leisPlans.has(x.name)))));
-  const listed = pieParts(pie).filter((x) => !x.hidden);   // 图例：大类清单的顺序
+  const all = pieParts(pie).filter((x) => !x.hidden);
+  const fixed = S.LIFE_ORDER.map((k) => all.find((x) => x.kind === "life" && x.key === k)).filter(Boolean);
+  const tail = all.filter((x) => x.kind === "rest" || x.kind === "blank");
+  const listed = [...all.filter((x) => !fixed.includes(x) && !tail.includes(x)), ...fixed, ...tail];   // 图例：大类清单的顺序 → 睡觉、吃饭洗澡 → Everything else、Untracked
   const parts = S.ringOrder(listed, isLeis);                 // 圈上：Leisure 停在 12 点左边
   const shown = parts.reduce((a, x) => a + x.min, 0);
   const ink = (x) => (x.kind === "project" || x.kind === "none") && Boolean(x.color);   // 用项目颜色的那几片
@@ -404,11 +426,11 @@ function pieHTML(c, s, rest, haze = null, filtered = false) {
   const field = (k, label, unit, v) => "<label><span>" + label + '</span><input class="num" type="number" min="0" max="24" step="0.5" data-life="' + k + '" data-keep="life-' + k + '" value="' + (v ? Math.round(v / 6) / 10 : "") + '" placeholder="' + (k === "deepGoal" ? "none" : "0") + '"><em>' + unit + "</em></label>";
   // 上个月的 On the side 还没填（填 0 也算填了）：Adjust 旁边一个红点（她 10-23 要的）
   const sideDue = !store.sideFilled(S.sideMonths(c.today).slice(-2)[0]);
-  return '<section class="card piecard"><header class="pie-head"><div><h3>Where the time went</h3><p class="lede">Each 24-hour day. Sleep and meals count but aren\'t drawn.' +
+  return '<section class="card piecard"><header class="pie-head"><div><h3>Where the time went' + qmark("Each 24-hour day. Clockwise from 12: your groups, then sleep (fixed at 8h) and meals. Leisure runs back from 12.") + '</h3><p class="lede">Each 24-hour day.' +
     ' <button type="button" class="link" data-act="life-adjust" aria-expanded="' + adjust + '">' + (adjust ? "Done" : "Adjust") + "</button>" +
     (sideDue ? '<i class="dsc-dot st-due" title="Last month\'s On the side isn\'t filled in" aria-label="Last month\'s On the side isn\'t filled in"></i>' : "") + "</p></div></header>" +
     // Adjust 一个月才开一次：几个默认值 + On the side 都收在这里面，平常不占地方
-    (adjust ? '<div class="life-form">' + field("sleep", "Sleep", "h a day", life.sleep) + field("care", "Meals, dishes, shower", "h a day", life.care) +
+    (adjust ? '<div class="life-form">' + '<p class="life-fixed"><span>Sleep</span><b class="num">' + S.SLEEP / 60 + "</b><em>h a day · fixed</em></p>" + field("care", "Meals, dishes, shower", "h a day", life.care) +
       field("chores", "Chores you don't log", "h a weekend · in Chores", life.chores) + field("deepGoal", "Deep goal", "h a work day", life.deepGoal) + sideRowHTML(c) + "</div>" : "") +
     (pie.total > 0
       ? '<div class="pie-wrap"><div class="pie" data-chart="pie"><svg viewBox="-60 -60 120 120" role="img" aria-label="' + esc(parts.map((x) => x.name + " " + share(x.min, pie.total) + " of the day").join(", ")) + '">' +
@@ -476,7 +498,7 @@ function typicalHalf(key, title, x) {
 
 function typicalHTML(c, s, by) {
   const t = S.typicalDays(c, s.from, s.to, { by, isOff: (d) => store.offDay(d).off });
-  return '<section class="card typ-card"><h3>A typical day</h3><p class="lede">An average work day (Monday to Friday, not days off) and weekend day in this period, from times with a start and end. Each bar is an hour; the grey arc is sleep and the commute.</p>' +
+  return '<section class="card typ-card"><h3>A typical day' + qmark("An average work day (Monday to Friday, not days off) and weekend day in this period, from times with a start and end. Each bar is an hour; the grey arc is sleep and the commute.") + '</h3><p class="lede">An average work day and weekend day, hour by hour.</p>' +
     '<div class="typ-two">' + typicalHalf("work", "Work day", t.work) + typicalHalf("weekend", "Weekend", t.weekend) + "</div></section>";
 }
 
@@ -570,7 +592,8 @@ export function statsHTML(c) {
       ts = { ...ts, daily: ts.daily.map((x) => ({ ...x, side: side[x.date] || 0 })) };
       glow = litColor(c.groups.find((g) => g.name === leis)?.color || "");
     }
-    body = timeStrip(s, prev, b, bp, bName, w) + '<div class="st-two">' + timeTrendHTML(ts, bOn ? viewSeg("trend", bName) : "", glow) + pieHTML(sc.c, s, rest, haze, sc.on) + "</div>" +
+    const goal = kind === "month" && r.from === c.today.slice(0, 7) + "-01" ? goalHTML(c) : "";
+    body = timeStrip(s, prev, b, bp, bName, w, goal) + '<div class="st-two">' + timeTrendHTML(ts, bOn ? viewSeg("trend", bName) : "", glow) + pieHTML(sc.c, s, rest, haze, sc.on) + "</div>" +
       heatHTML(hv ? bc : sc.c, hv ? b : s, hv ? "plan" : sc.by, bOn ? viewSeg("heat", bName) : "") +
       typicalHTML(sc.c, s, sc.by) +
       sheetHTML(sc.c, s, sc.by);
@@ -583,35 +606,14 @@ export function statsHTML(c) {
 function showTip(col) {
   const chart = col.closest("[data-chart]")?.dataset.chart;
   const data = tips[chart]?.[Number(col.dataset.i)];
-  const tip = document.getElementById("ctip");
-  if (!data || !tip) return;
-  tip.textContent = "";
-  const title = document.createElement("p");
-  title.className = "tt";
-  title.textContent = data.title;
-  tip.appendChild(title);
-  for (const [name, value, cls, color] of data.rows) {
-    const row = document.createElement("p");
-    const k = document.createElement("i");
-    k.className = "k " + cls;
-    if (color) k.style.background = color;
-    const v = document.createElement("b");
-    v.textContent = value;
-    row.append(k, v, " " + name);
-    tip.appendChild(row);
-  }
-  tip.hidden = false;
-  const b = col.getBoundingClientRect(), t = tip.getBoundingClientRect();
-  let x = b.left + b.width / 2 - t.width / 2;
-  x = Math.max(8, Math.min(innerWidth - t.width - 8, x));
-  tip.style.transform = "translate(" + x + "px," + Math.max(8, b.top - t.height - 8) + "px)";
+  if (!data) return;
+  showChartTip(col, data);
   col.classList.add("hot");
 }
 
 function hideTip(col) {
   col?.classList.remove("hot");
-  const tip = document.getElementById("ctip");
-  if (tip) tip.hidden = true;
+  hideChartTip();
 }
 
 export function initStats(rerender) {
@@ -625,6 +627,13 @@ export function initStats(rerender) {
     const len = diffDays(custom.from, custom.to) + 1;
     custom = { from: addDays(custom.from, n * len), to: addDays(custom.to, n * len) };
   };
+  on(document, "change", ".ss-goal-in", (e, el) => {
+    const v = el.value.trim(), n = Number(v.replace(",", "."));
+    if (v === "") store.setSetting("month-goal", null);
+    else if (Number.isFinite(n) && n >= 0) store.setSetting("month-goal", { month: store.today().slice(0, 7), hours: n });
+    else el.value = store.setting("month-goal", null)?.hours ?? "";   // 不是数字：放回原来的
+  });
+  on(document, "keydown", ".ss-goal-in", (e, el) => { if (e.key === "Enter") el.blur(); });
   on(document, "click", ".stats [data-act]", (e, el) => {
     const act = el.dataset.act, T = store.today();
     if (act === "period") {

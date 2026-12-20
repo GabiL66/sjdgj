@@ -3,7 +3,7 @@
 // 数据和读写都在这个文件里；几块各管一摊的（重复、计时、Friends、目标、备餐、灵感池、每天的打分）写在 js/store/ 下面，
 // 最底下把它们接回来——对外还是 store.xxx，名字不变。
 
-import { todayIso, addDays, fmtShort } from "./dates.js";
+import { todayIso, addDays, fmtShort, weekday } from "./dates.js";
 import * as E from "./engine.js";
 import * as R from "./routines.js";
 import * as GR from "./groups.js";
@@ -23,6 +23,7 @@ import ideaStore from "./store/ideas.js";
 import scoreStore from "./store/scores.js";
 import quadStore from "./store/quads.js";
 import listStore from "./store/lists.js";
+import boardStore from "./store/boards.js";
 
 const KEY = "kuzhouduan-v1";
 const OLD_KEY = "timebox-v1";
@@ -51,7 +52,7 @@ function blank() {
     cursor: 0,     // 上次从表格拉到的时间点
     schema: SCHEMA,
     needFull: false,   // 下次同步整表重拉（本机刚升级过数据格式）
-    local: { url: "", secret: "", themeHold: null, fx: true, calMode: "week", pool: true, serverVersion: 0 }   // 只存在这台设备上
+    local: { url: "", secret: "", themeHold: null, fx: true, calMode: "week", yearHeat: "", yearHide: [], pool: true, serverVersion: 0 }   // 只存在这台设备上
   };
 }
 
@@ -200,11 +201,14 @@ export function ctx() {
     projects: all("projects").sort(byOrder),
     items: all("items").sort(byOrder),
     tasks: all("tasks"),
+    meets: all("meets"),
     capacity: { default: Number(cap.default) || 0, weekly: Array.isArray(cap.weekly) ? cap.weekly : null, overrides },
     log,
     level: prefs().level !== false,
     weekStartsOn: prefs().weekStartsOn,
     commute: setting("commute", null),
+    offday: setting("offday", null),
+    superRest: setting("super-rest", null),
     life: setting("life", null),
     side: sides(),
     groups: groups()
@@ -346,7 +350,8 @@ function normalize(t, raw) {
   return r;
 }
 
-// 拉回来的：changed 数真正变了的行，一条都没变就 quiet（只刷同步状态那个小点，不整页重画——现在每 30 秒拉一次）
+// 拉回来的：changed 数真正变了的行，一条都没变就 quiet（只刷同步状态那个小点，不整页重画——最密每 10 秒拉一次）
+let cursorSaved = 0;   // 上次把 cursor 写进盘的时候：空拉只动 cursor，不整份写盘（见最底下）
 export function applyPull(pull, now, { full = false } = {}) {
   if (!pull) return;
   rev++;
@@ -385,7 +390,8 @@ export function applyPull(pull, now, { full = false } = {}) {
   }
   if (now) S.cursor = now;
   if (full) S.needFull = false;
-  persist();
+  // 空拉只动了 cursor：最多 5 分钟存一次盘。刷新后 since 旧一点点，表格那边多走一次快路径，无害
+  if (changed || full || Date.now() - cursorSaved > 3e5) { persist(); cursorSaved = Date.now(); }
   if (changed) ctxCache = null;
   emit({ pulled: true, ...(changed ? {} : { quiet: true }) });
 }
@@ -615,12 +621,12 @@ export function setSetting(key, value) {
   change(() => put("settings", { id: key, key, value }));
 }
 
-// 电脑日历里一天天点的标记：Settings 里一条 {days: {"2026-10-08": true}}，一年前的顺手清掉；v 是 undefined = 去掉那天
+// 电脑日历里一天天点的标记：Settings 里一条 {days: {"2026-10-08": true}}；v 是 undefined = 去掉那天。
+// 以前的都留着（日历的 Year 视图要看往年的；一年也就一两百个日期）
 const dayMarks = (key) => setting(key, null)?.days || {};
 
 function markDay(key, date, v, msg) {
-  const cut = addDays(today(), -366);
-  const days = Object.fromEntries(Object.entries(dayMarks(key)).filter(([d, x]) => typeof x === "boolean" && d >= cut));
+  const days = Object.fromEntries(Object.entries(dayMarks(key)).filter(([, x]) => typeof x === "boolean"));
   if (v === undefined) delete days[date];
   else days[date] = v;
   change(() => put("settings", { id: key, key, value: { days } }), msg);
@@ -638,6 +644,18 @@ export function toggleOffDay(date) {
 }
 
 // 超级休息日：日历上那天的进度条变金色，别的都不管
+// 低谷开关（她 2026-11-30 要的，取代生态圈中间按记的时间算的蓄水池）：Settings 一条 low = { kind, until }。
+// 点一个 = 从今天起这么多天（含今天）是低谷：经期 3 天、冬天一个月、有事一周（到期了还没过去就再点一次）。
+// 到期就当没有，那一行顺手删掉（settleLow，打开页面、换天、拉完数据时），不留记录
+export const LOWS = { period: 3, winter: 30, busy: 7 };
+export const lowNow = () => { const v = setting("low", null); return v && LOWS[v.kind] && v.until >= today() ? v : null; };
+export const setLow = (kind) => { if (LOWS[kind]) change(() => put("settings", { id: "low", key: "low", value: { kind, until: addDays(today(), LOWS[kind] - 1) } })); };
+export const clearLow = () => { if (S.data.settings.low) change(() => drop("settings", "low")); };
+export function settleLow() {
+  const v = setting("low", null);
+  if (S.data.settings.low && !(v && LOWS[v.kind] && v.until >= today())) change(() => drop("settings", "low"), "", { quiet: true });
+}
+
 export const isSuperRest = (date) => Boolean(dayMarks("super-rest")[date]);
 export const toggleSuperRest = (date) => (isSuperRest(date) ? markDay("super-rest", date, undefined, "Not a super rest day") : markDay("super-rest", date, true, "Super rest day " + fmtShort(date)));
 
@@ -797,7 +815,7 @@ export function startChore(tag = "") {
 export const { sides, sideOf, sideFilled, setSide } = sideStore(core);
 
 const fr = friendStore(core);
-export const { friends, meets, meetOfTask, friendFields, lastContact, saveFriend, deleteFriend, saveMeet, deleteMeet, setTaskMeet, importFriends, friendSpecial, adoptMarks, occasionDone, toggleOccasion, doneNext } = fr;
+export const { friends, meets, meetOfTask, friendFields, lastContact, saveFriend, deleteFriend, saveMeet, deleteMeet, setTaskMeet, importFriends, friendSpecial, adoptMarks, occasionDone, toggleOccasion, greetings, setGreet, doneNext } = fr;
 const { moveMeet } = fr;
 
 const idea = ideaStore(core);
@@ -805,15 +823,67 @@ export const { ideas, ideaOf, ideaOfTask, saveIdea, addIdeas, deleteIdea, pickId
 const { ideaTaskDropped, moveIdea } = idea;
 
 const series = seriesStore({ ...core, timer, setTimer: tm.setTimer, moveMeet, moveIdea });
-export const { routines, routineOf, seriesTasks, addRepeating, repeatTask, replanSeries, editSeries, seriesScope, deleteSeries, setSeriesGroup } = series;
+// 放回上一版 adoptWeekly 误归档的计划（她 2026-11-22 夜报的：「原本设计的几个 sub-project 直接消失了，在 pool 也不见了」）。
+// 上一版把「过了最后一天」的固定星期几计划顺手标成了 done；它们设过结束日，可她一直在 Pool 里拖着用。
+// 挑的：那次转换（部署后 7 天里）动过、现在是 done、拖着用、没有星期几的计划里，最近 120 天用过的或者 Pool 里有东西的
+// （她自己很早以前归档、早就不用的旧重复不动）。每周几次是 0 的，照它以前那几次（rt: 任务）落在星期几算。
+// 带 label 的一次改动：会弹「Brought back …」和撤销。只跑一次（Settings weekly-fix）；fresh = 刚拉完表格（没东西可放也记下跑过了）
+const WEEKLY_AT = Date.UTC(2026, 10, 22, 22, 40), WEEKLY_TILL = WEEKLY_AT + 7 * 864e5;
+export function repairWeekly(fresh = false, [at, till] = [WEEKLY_AT, WEEKLY_TILL]) {   // [at, till] 只给测试换
+  if (setting("weekly-fix", null)) return 0;
+  const t = today(), from = addDays(t, -120), tasks = all("tasks"), items = all("items");
+  const list = all("projects").filter((p) => p.status === "done" && p.place === "pool" && E.isRegular(p) && !("days" in (p.rule || {})) &&
+    Number(p.updated) >= at && Number(p.updated) <= till &&
+    (items.some((i) => i.projectId === p.id) || tasks.some((x) => x.projectId === p.id && x.date >= from)));
+  const mark = () => put("settings", { id: "weekly-fix", key: "weekly-fix", value: t });
+  if (!list.length) { if (fresh) change(mark, "", { quiet: true }); return 0; }
+  change(() => {
+    mark();
+    for (const p of list) {
+      const days = new Set(tasks.filter((x) => x.id.startsWith("rt:" + p.id + ":")).map((x) => weekday(R.parseRoutineTaskId(x.id)?.date || x.date)));
+      put("projects", { ...p, status: "active", rule: { ...(p.rule || {}), perWeek: Number(p.rule?.perWeek) > 0 ? Number(p.rule.perWeek) : days.size } });
+    }
+  }, "Brought back " + list.map((p) => p.name || "a plan").join(", ") + " — put away by mistake");
+  return list.length;
+}
+
+// 救回修好以前（v134，2026-12-09）拖上日历、被表格悄悄拒收的那几行（为什么见 js/lists.js 的 rowId）：
+// 它们只在拖的那台设备上有，本机还当推上去了，永远不会再推（她 12-10 说的「电脑上有健身，别的设备都没有」）。
+// 每台设备跑一次：今天起、没动过（改动时间还是 1）的旧式 ID 那一行，换成「原 ID:re」重新推，旧 ID 删掉。
+// 新 ID 从旧 ID 算出来：本来就同步好的那一行，几台设备各换各的也是同一个 ID，不会多出一条
+const OLD_ROW = /^pd:.+:\d{4}-\d{2}-\d{2}(:\d{1,3})?$/;
+export function rescueRows() {
+  if (S.local.rescued) return 0;
+  const t = today();
+  const list = all("tasks").filter((x) => OLD_ROW.test(x.id) && Number(x.updated) <= 1 && x.date >= t);
+  if (list.length) change(() => {
+    for (const x of list) {
+      const id = x.id + ":re";
+      if (!get("tasks", id)) put("tasks", { ...x, id }, { generated: true });
+      if (timer()?.taskId === x.id) tm.setTimer({ ...timer(), taskId: id });
+      moveMeet(x.id, id, x.date);
+      moveIdea(x.id, id);
+      drop("tasks", x.id);
+    }
+  }, "", { quiet: true });
+  setLocal({ rescued: t });
+  return list.length;
+}
+
+export const { routines, routineOf, seriesTasks, addRepeating, repeatTask, replanSeries, editSeries, seriesScope, deleteSeries, setSeriesGroup, stopRepeat, isPlanLike, adoptWeekly } = series;
+// 日历 Pool 拖 ↻ 设重复、闹钟那个开关：设好 / 打开以后今天该有的那一次马上排进来
+export function setPlanRepeat(pid, spec) { const ok = series.setPlanRepeat(pid, spec); if (ok) autoToday(); return ok; }
+export function toggleRepeat(pid, on) { series.toggleRepeat(pid, on); if (on) autoToday(); }
 const { setRule } = series;
 
-export const { scores, scoreOf, scoreSetup, scoreCells, setScore, setScoreNote } = scoreStore(core);
+export const { scores, scoreOf, scoreSetup, scoreCells, setScore, setScoreNote, isPeriodDay, togglePeriod, adoptPeriod } = scoreStore(core);
 
-export const { quads, quadOf, quadBoard, addQuad, moveQuad, editQuad, doneQuad, deleteQuad, restoreQuad, adoptQuads } = quadStore(core);
+export const { quads, quadOf, quadBoard, quadsOnlyHere, addQuad, moveQuad, editQuad, doneQuad, deleteQuad, restoreQuad, keepLocalQuads, adoptQuads } = quadStore(core);
 
-export const { itemCfg, setItemCfg, setPlanNotes, setSectionLater, rowOf, ensureRow, placeItem, moveLine, moveBlock, blockToPool, tickLine, tickStep, backToPool, settleLists, addPoolLines, planShape, planText, pastePlan, adoptLists } = listStore(core);
+export const { itemCfg, setItemCfg, setPlanNotes, setSectionLater, rowOf, ensureRow, placeItem, moveLine, moveBlock, blockToPool, tickLine, tickStep, backToPool, settleLists, addPoolLines, planShape, planText, pastePlan, adoptLists, adoptSteps } = listStore(core);
 
-export const { goals, saveGoal, deleteGoal, setParent, linkGoal, renameGoalRef, ensureNorthStar, northStar, saveNorth } = goalStore(core);
+export const { goals, saveGoal, deleteGoal, setParent, linkGoal, renameGoalRef, ensureNorthStar } = goalStore(core);
+// 白板（Mindmap 页）和 Projects 页最下面的生态圈：.canvas 导进来，切段存在 Settings 里；生态圈连着线的那几块就是最上面一层的目标
+export const { boards, board, importBoard, renameBoard, deleteBoard } = boardStore({ ...core, goals });
 export const { readPlan, addReadPlan, moveReadPlan, removeReadPlan } = readPlanStore(core);
-export const { meals, mealPrefs, saveMeal, deleteMeal, saveWeek, setMealDay, checkDeal, addMealExamples, importMeals, clearMealExamples, addDishes, dishToBox } = mealStore(core);
+export const { meals, mealPrefs, saveMeal, deleteMeal, saveWeek, shopNote, saveShopNote, mergeShopNote, setMealDay, checkDeal, addMealExamples, importMeals, clearMealExamples, addDishes, dishToBox } = mealStore(core);

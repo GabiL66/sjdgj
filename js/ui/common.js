@@ -1,5 +1,6 @@
 // 几个页面都用得到的小块：颜色、安全线卡片、进度条、拖延账单、健康标签、提示条
 
+import { reduced } from "../calm.js";
 import * as E from "../engine.js";
 import * as G from "../goals.js";
 import * as store from "../store.js";
@@ -9,6 +10,35 @@ import { fmtMin, fmtHours, hoursOf } from "../dates.js";
 import { zebraFor } from "../patterns.js";
 
 export const STATUS = [["done", "Done"], ["delay", "Delay"], ["drop", "Drop"]];
+
+// 图表的读数小框（页面上一个 #ctip，Stats 建的；日历 Year 也用）：data = { title, rows: [[名字, 值, 小方块的 class, 颜色]] }，浮在 anchor 上面
+export function showChartTip(anchor, data) {
+  const tip = document.getElementById("ctip");
+  if (!tip) return;
+  tip.textContent = "";
+  const title = document.createElement("p");
+  title.className = "tt";
+  title.textContent = data.title;
+  tip.appendChild(title);
+  for (const [name, value, cls, color] of data.rows) {
+    const row = document.createElement("p");
+    const k = document.createElement("i");
+    k.className = "k " + cls;
+    if (color) k.style.background = color;
+    const v = document.createElement("b");
+    v.textContent = value;
+    row.append(k, v, " " + name);
+    tip.appendChild(row);
+  }
+  tip.hidden = false;
+  const b = anchor.getBoundingClientRect(), t = tip.getBoundingClientRect();
+  const x = Math.max(8, Math.min(innerWidth - t.width - 8, b.left + b.width / 2 - t.width / 2));
+  tip.style.transform = "translate(" + x + "px," + Math.max(8, b.top - t.height - 8) + "px)";
+}
+export function hideChartTip() {
+  const tip = document.getElementById("ctip");
+  if (tip) tip.hidden = true;
+}
 
 // 侧栏左上 / 手机顶栏的那颗日月：白天是太阳、夜里是月亮（颜色在 css 的 .ball），点一下换白天 / 夜里（js/main.js）。
 // 上面一层镜面球的细格：纬线不动，八条经线各自走到下一条的位置（--a → --b 是这一格起止的 sin 值），首尾相接，看着就是球绕着竖轴在转
@@ -114,16 +144,19 @@ export function heroHTML(c, d) {
   const pct = (v) => Math.min(100, (v / scale) * 100).toFixed(1) + "%";
   return '<section class="hero free">' +
     '<div class="hero-k">' + (d === c.today ? "Today" : "This day") + "</div>" +
-    '<div class="nums"><span class="big" data-roll="hero-' + d + '">' + hoursOf(day.done) + '</span><span class="of">/ ' + fmtHours(day.planned) + " picked</span>" +
+    '<div class="nums"><span class="big">' + hoursOf(day.done) + '</span><span class="of">/ ' + fmtHours(day.planned) + " picked</span>" +
     '<span class="state quiet">' + (day.rest ? "Rest day" : day.cap ? "box " + fmtHours(day.cap) + (over ? " · over" : "") : "") + "</span></div>" +
     '<div class="meter"><div class="fill" style="width:' + pct(day.done) + '"></div>' + (day.cap && day.cap < scale ? '<i class="tick" style="left:' + pct(day.cap) + '"></i>' : "") + "</div></section>";
 }
 
+// 电脑今天页任务卡片的头（她 2026-11-22 要的视觉层级）：「做了多少」是整页最大的数字，后面一行字说排了多少、盒子多大；下面是那条轴。
+// 右栏的 heroHTML 跟着变小、墨色（以前右栏那个粉色大数字和这里抢）
 export function stripHTML(c, d, tasks) {
   const day = E.daySummary(c, d);
   const over = day.cap > 0 && day.planned > day.cap;
-  return '<div class="strip">' + tasks.map(segHTML).join("") + "</div>" +
-    '<div class="stripmeta' + (over ? " over" : "") + '"><span>' + hoursOf(day.planned) + " / " + (day.cap ? fmtHours(day.cap) : "—") + " planned" + (over ? " · over" : "") + "</span><span>" + fmtHours(day.done) + " done</span></div>";
+  return '<div class="tday-hd' + (over ? " over" : "") + '"><b class="tday-big num"><span data-roll="done-' + d + '">' + hoursOf(day.done) + "</span>h</b><span>done of " + fmtHours(day.planned) + " planned" +
+    (day.rest ? " · rest day" : day.cap ? " · box " + fmtHours(day.cap) : "") + (over ? " · over the box" : "") + "</span></div>" +
+    '<div class="strip">' + tasks.map(segHTML).join("") + "</div>";
 }
 
 
@@ -162,7 +195,7 @@ export function toast(msg, undoFn, label = "Undo") {
   // 走的时候往下沉着淡掉（css 的 #toast.out，0.2 秒）；系统要求减少动态就直接收
   function hide() {
     box.classList.remove("show");
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) { box.hidden = true; return; }
+    if (reduced()) { box.hidden = true; return; }
     box.classList.add("out");
     setTimeout(() => { if (box.classList.contains("out")) { box.classList.remove("out"); box.hidden = true; } }, 200);
   }

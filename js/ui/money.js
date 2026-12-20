@@ -7,16 +7,26 @@
 // 设定：Budget（从某月起每月多少）/ Categories（加、改名、藏、没用过的能删）/ Export（.md）/ Import a month / Currency（总数换成哪种看、汇率）。
 // 币种：每一笔是记的那种钱（流水里照原样写，旁边小字是换算过的）；总数、图表、类别占比、预算都换成「看的那种」（这台设备自己定，默认加币）。
 
+import { reduced } from "../calm.js";
 import * as SP from "../spend.js";
 import * as M from "../money.js";
+import * as Y from "../years.js";
 import * as store from "../store.js";
 import { esc, icon } from "../dom.js";
+import { slideFrom } from "../motion.js";
 
 // 小东西（按钮、开关、小签）用的弹簧：只冲过头 0.5%；面板、抽屉、图表页这种大块不冲过头（ENTER / EXIT，见 css/money.css 开头）
 const SPR = "linear(0, .029, .099, .192, .296, .399, .498, .588, .668, .737, .795, .844, .883, .915, .939, .959, .973, .984, .992, .997, 1.001, 1.003, 1.004, 1.005, 1.005, 1.005, 1.004, 1.004, 1)";
 // 进场：快出来、慢慢停稳（不冲过头）；出场：干脆一点，越走越快
 const ENTER = "cubic-bezier(.16, 1, .3, 1)", EXIT = "cubic-bezier(.4, 0, 1, 1)";
-const quiet = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+const quiet = reduced;
+// 分段开关的滑块现在看得见的位置和宽度（正滑着也算），先停掉正在滑的那次，从这里接着滑
+export function pillNow(seg, pill) {
+  const r = pill.getBoundingClientRect(), s = seg.getBoundingClientRect();
+  pill.getAnimations().forEach((a) => a.cancel());
+  return [r.left - s.left - seg.clientLeft, r.width];
+}
+export const springOf = (el) => getComputedStyle(el).getPropertyValue("--mn-spring").trim() || "ease-out";
 const today = () => store.today();
 const todayP = () => M.parts(today());
 const CW = { day: 30, month: 40, year: 76 };
@@ -50,6 +60,14 @@ let fxSeen = null;
 export function fxChanged() { const k = fxKey(); if (fxSeen === null) { fxSeen = k; return false; } if (k === fxSeen) return false; fxSeen = k; return true; }
 // 一种钱怎么写：「RMB ¥」；汇率的来历：「ECB · Oct 20」/「you · Oct 21」/「rough」
 export const curLabel = (k) => M.curInfo(k).code;
+// 搜索用的那一串字（类别 + 备注 + 金额的几种写法 + 币种，小写）：每一笔算一次就记住——改一笔是换成新的对象，自然重算。
+// 以前每敲一个字把几千笔的金额全格式化一遍（手机、电脑的搜索都用它）
+const findCache = new WeakMap();
+export function findText(e) {
+  let s = findCache.get(e);
+  if (s === undefined) { s = (e.c + " " + e.n + " " + (Math.abs(e.v) / 100).toFixed(2) + " " + M.money(e.v, M.curOf(e)) + " " + curLabel(M.curOf(e))).toLowerCase(); findCache.set(e, s); }
+  return s;
+}
 export function rateNote(k) {
   const r = fx().rates?.[k];
   if (k === "cad") return "";
@@ -75,7 +93,14 @@ export function monthLeft() {
   const left = B - M.counted(M.sumOf(IX(), { y: now.y, m: now.m }, "month"));
   return { text: (left < 0 ? "−" : "") + M.curInfo(M.showing()).sym + Math.round(Math.abs(left) / 100).toLocaleString("en-US"), over: left < 0 };
 }
-// 记一笔、同步回来以后：页面上所有「… left」（今天页 Spend 左边那个）换成新的数，不用整页重画
+// 从第一笔账起到今天一共结余多少（她 2026-11-26 要的：手机今天页 Spend 下面一行很浅的字，就是电脑 Spending → All years 顶上那个数）。
+// 和 js/ui/spending.js 的 All years 同一个算法（js/years.js 的 totalSince）：到今天为止、提前记的不算、换成这台设备看的那种钱、今天的汇率；整数块钱。一笔都没有 = null
+export function balanceSince() {
+  const show = SP.show(), RT = RATES(), t = Y.totalSince(SP.entries(), today(), (v, cur) => M.convert(v, cur, show, RT));
+  if (!t) return null;
+  return { from: t.from, text: (t.net < 0 ? "−" : "+") + M.curInfo(show).sym + Math.round(Math.abs(t.net) / 100).toLocaleString("en-US") };
+}
+// 记一笔、同步回来以后：页面上所有「… left」（今天页 Spend 左边那个）和 Spend 下面那行结余换成新的数，不用整页重画
 export function paintLefts() {
   const x = monthLeft();
   for (const el of document.querySelectorAll("[data-mleft]")) {
@@ -84,7 +109,13 @@ export function paintLefts() {
     el.firstChild.textContent = x.text;
     el.classList.toggle("over", x.over);
   }
+  const b = balanceSince();
+  for (const el of document.querySelectorAll("[data-mbal]")) {
+    el.hidden = !b;
+    if (b) el.innerHTML = balanceText(b);
+  }
 }
+export const balanceText = (b) => "Balance since " + b.from + " <b>" + esc(b.text) + "</b>";
 // 一笔的金额：照记的那种钱写；和看的那种不一样时，后面小字是换算过的
 export const amtOf = (e) => M.signed(e.v, M.curOf(e));
 export const convOf = (e) => (M.curOf(e) === SP.show() ? "" : "≈ " + M.signed(M.convert(e.v, M.curOf(e), SP.show(), RATES())));
@@ -288,18 +319,28 @@ export function createView() {
     if (!s) return;
     const b = s.querySelector('[data-v="' + val + '"]'), pill = s.firstElementChild;
     s.querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
-    if (b && b.offsetWidth) { pill.style.left = b.offsetLeft + "px"; pill.style.width = b.offsetWidth + "px"; }
+    if (b && b.offsetWidth) { const [x0, w0] = pillNow(s, pill); pill.style.left = b.offsetLeft + "px"; pill.style.width = b.offsetWidth + "px"; if (!quiet()) slideFrom(pill, x0, w0, { duration: 280, easing: springOf(pill) }); }
   }
 
   // ---------- 时间轴 ----------
   // 时间轴是接着的：一开始画一段，滚到头附近再往前 / 往后接一段（日 = 三个月一接、月 = 一年、年 = 六年），最早接到 2000 年
   const step = (it, k, mode = V.mode) => (mode === "day" ? M.parts(M.addDaysISO(M.iso(it.y, it.m, it.d), k)) : mode === "month" ? { ...M.addMonths(it.y, it.m, k), d: 1 } : { y: it.y + k, m: 1, d: 1 });
   const CHUNK = { day: 92, month: 12, year: 6 };
+  // 日：只画选中那天前后一段（今天附近 = 前 150 天、后 60 天；翻到很早的某天 = 那天前后 150 天），再早再晚的拖到头附近才接上（extend）。
+  //   以前从记过的第一笔一天一格画起：几年的账就是几千格，表格里一笔日期写坏了的（比如 1899-12-30）就是几万格，手机切到 Day 卡死、再切 Year 也要等拆完（2026-11-07）
+  // 月 / 年：往前到记过的第一笔，最早 2000 年（和 extend 一样），日期写坏的那笔不会拖出一百多年
   function itemsFor(mode) {
-    const t = todayP(), first = SP.firstDay();
-    let from = mode === "day" ? M.parts(M.addDaysISO(today(), -150)) : mode === "month" ? { y: t.y - 2, m: 1, d: 1 } : { y: t.y - 8, m: 1, d: 1 };
-    for (const p of [first, V.cur]) if (p && M.ord(p.y, p.m, mode === "day" ? p.d : 1) < M.ord(from.y, from.m, from.d)) from = mode === "day" ? { y: p.y, m: p.m, d: p.d } : { y: p.y, m: 1, d: 1 };
-    const to = mode === "day" ? M.parts(M.addDaysISO(today(), 60)) : mode === "month" ? { y: t.y + 1, m: 12, d: 1 } : { y: t.y + 3, m: 1, d: 1 };
+    const t = todayP(), first = SP.firstDay(), c = V.cur;
+    if (mode === "day") {
+      const near = Math.abs(Date.UTC(c.y, c.m - 1, c.d) - Date.UTC(t.y, t.m - 1, t.d)) < 150 * 864e5, at = M.iso(c.y, c.m, c.d);
+      const lo = near ? M.addDaysISO(at < today() ? at : today(), -150) : M.addDaysISO(at, -150), hi = near ? M.addDaysISO(at > today() ? at : today(), 60) : M.addDaysISO(at, 150);
+      const o = [];
+      for (let it = M.parts(lo < "2000-01-01" ? "2000-01-01" : lo); M.iso(it.y, it.m, it.d) <= hi && inBounds(it); it = step(it, 1, mode)) o.push(it);
+      return o;
+    }
+    let from = mode === "month" ? { y: t.y - 2, m: 1, d: 1 } : { y: t.y - 8, m: 1, d: 1 };
+    for (const p of [first, c]) if (p && p.y >= 2000 && M.ord(p.y, p.m, 1) < M.ord(from.y, from.m, from.d)) from = { y: p.y, m: 1, d: 1 };
+    const to = mode === "month" ? { y: t.y + 1, m: 12, d: 1 } : { y: t.y + 3, m: 1, d: 1 };
     const o = [];
     for (let it = from; M.ord(it.y, it.m, it.d) <= M.ord(to.y, to.m, to.d); it = step(it, 1, mode)) o.push(it);
     return o;
@@ -442,7 +483,7 @@ export function createView() {
     const chip = (c, p, isIn) => '<button type="button" class="mn-chip' + (isIn ? " mn-inc" : "") + (V.filt === c ? " on" : "") + '" data-chip="' + esc(c) + '"><span>' + esc(c) + '</span><span class="mn-num mn-pct">' + (p * 100).toFixed(1) + "%</span>" + pie(p) + "</button>";
     $(".mn-chips").innerHTML = [...out].sort((a, b) => b[1] - a[1]).map(([c, v]) => chip(c, v / (to || 1), false)).join("") + [...inc].sort((a, b) => b[1] - a[1]).map(([c, v]) => chip(c, v / (ti || 1), true)).join("");
   }
-  const rowHTML = (e) => '<div class="mn-rw2"><div class="mn-del">Delete</div><div class="mn-row' + (e.id === V.fresh ? " mn-new" : "") + '" data-id="' + esc(e.id) + '"><div style="min-width:0"><div class="mn-r1">' + esc(e.c) + (e.n ? '<span class="mn-nt">' + esc(e.n) + "</span>" : "") + '</div><div class="mn-meta" style="margin-top:3px">' + M.fmtDate(e.d) + (e.d > today() ? ' <span class="mn-up" title="Already counted">upcoming</span>' : "") + '</div></div><span class="mn-num mn-am' + (e.v > 0 ? " inc" : "") + '">' + amtOf(e) + (convOf(e) ? "<small>" + convOf(e) + "</small>" : "") + "</span></div></div>";
+  const rowHTML = (e) => '<div class="mn-rw2"><div class="mn-del">Delete</div><div class="mn-row' + (e.id === V.fresh ? " mn-new" : "") + '" data-id="' + esc(e.id) + '"><div style="min-width:0"><div class="mn-r1">' + esc(e.c) + (e.n ? '<span class="mn-nt">' + esc(e.n) + "</span>" : "") + '</div><div class="mn-meta" style="margin-top:3px">' + M.fmtDate(e.d) + (e.d > today() ? ' <span class="mn-up" title="Already counted">Upcoming</span>' : "") + '</div></div><span class="mn-num mn-am' + (e.v > 0 ? " inc" : "") + '">' + amtOf(e) + (convOf(e) ? "<small>" + convOf(e) + "</small>" : "") + "</span></div></div>";
   function renderList() {
     const rows = SP.entries().filter((e) => inView(e) && (!V.filt || e.c === V.filt)).sort(M.byNewest);
     list.innerHTML = rows.length ? rows.slice(0, 300).map(rowHTML).join("") + (rows.length > 300 ? '<div class="mn-empty">+' + (rows.length - 300) + " more — search finds them all</div>" : "") : '<div class="mn-empty">No transactions</div>';
@@ -715,7 +756,7 @@ export function createView() {
       if (!at) { dot.hidden = true; small.textContent = note || (mode === "year" ? "No earlier years" : "No history yet"); continue; }
       dot.hidden = false;
       dot.classList.toggle("over", blown);
-      dot.style.left = (at.pos * 100).toFixed(1) + "%";
+      dot.style.setProperty("--x", at.pos.toFixed(3));
       small.textContent = paceNote(cmp, key, at, fmt, note);
     }
     box.querySelector('[data-v="inc"]').innerHTML = cents("+" + M.money(g.inc));
@@ -933,9 +974,17 @@ export function createView() {
       fr.innerHTML = (recent.length ? '<div class="mn-meta" style="padding:14px 0 2px">Recently added</div>' + recent.map(rowHTML).join("") : "") + '<div class="mn-empty">Type a note, a category, or an amount</div>';
       return;
     }
-    const hit = SP.entries().filter((e) => (e.c + " " + e.n + " " + (Math.abs(e.v) / 100).toFixed(2) + " " + M.money(e.v, M.curOf(e)) + " " + curLabel(M.curOf(e))).toLowerCase().includes(q)).sort(M.byNewest), groups = new Map();
+    const hit = SP.entries().filter((e) => findText(e).includes(q)).sort(M.byNewest), groups = new Map();
     for (const e of hit) { const k = e.d.slice(0, 7); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(e); }
-    fr.innerHTML = hit.length ? [...groups].map(([k, a]) => { const p = M.parts(k + "-01"); return '<div class="mn-meta" style="padding:14px 0 2px">' + M.MONTH[p.m - 1] + " " + p.y + " · " + a.length + "</div>" + a.slice(0, 40).map(rowHTML).join(""); }).join("") : '<div class="mn-empty">Nothing matches</div>';
+    // 一共最多画最新的 150 笔（一个月最多 40）：以前只限每个月，敲一个「1」几年的账就是几千行，手机上每敲一个字卡一下（2026-11-07）
+    let room = 150, shown = 0;
+    const html = [...groups].map(([k, a]) => {
+      if (room <= 0) return "";
+      const p = M.parts(k + "-01"), rows = a.slice(0, Math.min(40, room));
+      room -= rows.length; shown += rows.length;
+      return '<div class="mn-meta" style="padding:14px 0 2px">' + M.MONTH[p.m - 1] + " " + p.y + " · " + a.length + "</div>" + rows.map(rowHTML).join("");
+    }).join("");
+    fr.innerHTML = hit.length ? html + (shown < hit.length ? '<div class="mn-empty">' + shown + " of " + hit.length + " shown — type more to narrow it down</div>" : "") : '<div class="mn-empty">Nothing matches</div>';
   }
 
   // ---------- 点哪儿做什么 ----------
@@ -1002,7 +1051,7 @@ export function createView() {
     if (!a) return;
     const act = a.dataset.act, t = todayP();
     if (act === "add") startNew();
-    else if (act === "reset") { if (!quiet()) a.querySelector(".ic")?.animate([{ transform: "rotate(0)" }, { transform: "rotate(-360deg)" }], { duration: 520, easing: SPR }); goTo(V.items.findIndex((it) => M.samePeriod(it, t, V.mode))); }
+    else if (act === "reset") { if (!quiet()) a.querySelector(".ic")?.animate([{ transform: "rotate(0)" }, { transform: "rotate(-360deg)" }], { duration: 520, easing: SPR }); const i = V.items.findIndex((it) => M.samePeriod(it, t, V.mode)); if (i >= 0) goTo(i); else { V.cur = t; buildRail(false); renderTitle(); renderBody(); } }   // 日模式翻得很远时，时间轴上没有今天：重画一段
     else if (act === "prev") goTo(V.sel - 1);
     else if (act === "next") goTo(V.sel + 1);
     else if (act === "set") { renderSet(); push("set"); }

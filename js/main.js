@@ -1,29 +1,33 @@
-// 苦昼短：入口。管页面切换（#today / #calendar / #projects / #stats / #meals / #shop / #reading / #friends / #spending / #settings）、主题、同步时机、整页重画。
-// 手机（≤760px）只有「今天」、下次采购的单子、阅读和设置；电脑有侧栏、日历和任务池、项目、统计、备餐。两边底部都有计时浮条。
+// 苦昼短：入口。管页面切换（#today / #calendar / #projects / #mindmap / #stats / #meals / #shop / #reading / #friends / #spending / #settings）、主题、同步时机、整页重画。
+// 手机（≤760px）只有「今天」、下次采购的单子、阅读、思维导图（Mindmap）和设置；电脑有侧栏、日历和任务池、项目、统计、备餐。两边底部都有计时浮条。
 
 import * as store from "./store.js";
 import * as sync from "./sync.js";
 import * as reading from "./reading.js";
 import * as spend from "./spend.js";
 import * as Meal from "./meals.js";
-import { esc, on, icon, initDateTyping } from "./dom.js";
+import { esc, on, icon, navIcon, initDateTyping } from "./dom.js";
 import { paintPatterns } from "./patterns.js";
 import { initFx, setFx, confetti, refreshFxColors, tintSky } from "./fx.js";
+import { setMotion } from "./calm.js";
 import { toast, ballHTML } from "./ui/common.js";
 import * as L from "./lists.js";
-import { initModal, closeModal } from "./ui/modal.js";
+import { initModal, closeModal, describe, focusAgain } from "./ui/modal.js";
 import { initSelect } from "./ui/select.js";
 import { todayHTML, initToday, shownDate, showDate, marquees } from "./ui/today.js";
 import { calendarHTML, poolHTML, initCalendar, handleDrop } from "./ui/calendar.js";
 import { projectsHTML, initProjects, refreshProjectEditor, projectAlerts } from "./ui/projects.js";
+import { initRepeat } from "./ui/repeat.js";
 import { initGoals, goalDrop, goalsAfterRender } from "./ui/goals.js";
 import { initLinks, afterRender as linksAfterRender } from "./ui/links.js";
 import { initIdeas, ideasPhoneHTML } from "./ui/ideas.js";
+import { mindmapHTML, initBoards, boardsAfterRender } from "./ui/boards.js";
+import { initEco, ecoAfterRender } from "./ui/eco.js";
 import { settingsHTML, initSettings } from "./ui/settings.js";
 import { initEditor, refreshEditor } from "./ui/editor.js";
 import { initDnd } from "./ui/dnd.js";
 import { statsHTML, initStats } from "./ui/stats.js";
-import { dockHTML, initTimer, tick } from "./ui/timer.js";
+import { dockHTML, initTimer, tick, sheetOpen, closeSheet } from "./ui/timer.js";
 import { choreDockHTML, initChores } from "./ui/chores.js";
 import { initScores } from "./ui/scores.js";
 import { initQuads } from "./ui/quads.js";
@@ -32,13 +36,14 @@ import { mealsHTML, shopHTML, initMeals, refreshMealEditor, mealDrop } from "./u
 import { friendsHTML, initFriends, refreshFriendEditor, friendsDue } from "./ui/friends.js";
 import { renderSun, initSun } from "./ui/sun.js";
 import { createSpending } from "./ui/spending.js";
-import { initIsland, refreshIsland, closeIsland } from "./ui/island.js";
+import { initIsland, refreshIsland, closeIsland, islandOpen } from "./ui/island.js";
+import { initSwipeBack } from "./ui/swipeback.js";
 import { fxChanged, paintLefts } from "./ui/money.js";
-import { animateNext, animateSoft, takeTransition, nameParts, dusk, measurePills, placePills, glidePills, rollNumbers, titleIn, initEdgeGlow } from "./motion.js";
+import { animateNext, animateSoft, takeTransition, pageMove, nameParts, dusk, measurePills, placePills, glidePills, rollNumbers, titleIn, titleKeep, initEdgeGlow } from "./motion.js";
 import { lookAt, nextTurn } from "./day.js";
 
 const phoneMQ = matchMedia("(max-width: 760px)");
-const VIEWS = ["today", "calendar", "projects", "stats", "meals", "shop", "reading", "ideas", "friends", "spending", "settings"];
+const VIEWS = ["today", "calendar", "projects", "mindmap", "stats", "meals", "shop", "reading", "ideas", "friends", "spending", "settings"];
 const side = document.getElementById("side");
 const main = document.getElementById("main");
 const pool = document.getElementById("pool");
@@ -47,7 +52,7 @@ const dock = document.getElementById("dock");
 function route() {
   let v = location.hash.replace("#", "").split("/")[0] || "today";
   if (!VIEWS.includes(v)) v = "today";
-  if (phoneMQ.matches && v !== "settings" && v !== "reading" && v !== "shop" && v !== "ideas") v = "today";
+  if (phoneMQ.matches && v !== "settings" && v !== "reading" && v !== "shop" && v !== "ideas" && v !== "mindmap") v = "today";
   if (v === "ideas" && !phoneMQ.matches) v = "projects";   // #ideas 是手机上查灵感的那一页；电脑上灵感在 Projects 页里
   return v;
 }
@@ -75,20 +80,31 @@ function applyTheme() {
 
 // ---------- 侧栏（电脑） ----------
 
+// 日历的周 / 月视图开着 Pool：地方不够，左栏自动收成一列图标（她 2026-11-18 要的）。她自己存的开关不动：关了 Pool、换到 Year、离开日历就回到原样。
+// 日历的 Year 也一样自动收起（她 2026-11-21 要的：三条长横条要宽），切到别的视图或别的页就回原样。
+// 这时点 › = 这一次先展开着（sideKept），到上面那几种时候就忘掉
+let sideKept = false;
+const poolOpen = (view) => view === "calendar" && Boolean(store.local().pool) && store.local().calMode !== "year";
+const autoFold = (view) => poolOpen(view) || (view === "calendar" && store.local().calMode === "year");
+function sideFolded(view) {
+  if (!autoFold(view)) { sideKept = false; return Boolean(store.local().sideMin); }
+  return !sideKept;
+}
+
 function sidebarHTML(c, view) {
   const todayOpen = c.tasks.filter((t) => t.date === c.today && !t.status).length;
   const deals = Meal.toCheck(store.meals(), c.today).length;   // 这一轮还没看的打折
   // 四段，各管各的事：排时间的那四页 / 备餐 / 阅读 / 人。不写标题、不铺底色，只靠段和段之间的空隙分开；
   // 每段的图标是那个大类的油画色（排时间 = Build、备餐 = Chores、阅读 = Leisure、人 = Friends），大类改了颜色这里跟着变
   const tint = (name, fallback) => store.groups().find((g) => g.name === name)?.color || fallback;
-  const blocks = [["todo", "Build", "#3E8E6E", [["today", "Today", todayOpen || ""], ["calendar", "Calendar", ""], ["projects", "Projects", projectAlerts(c) || ""], ["stats", "Stats", ""]]],
-    ["meals", "Chores", "#9A5A36", [["meals", "Meals", deals || ""]]], ["read", "Leisure", "#E07A2B", [["reading", "Reading", ""]]], ["friends", "Friends", "#8B62AE", [["friends", "Friends", friendsDue(c.today) || ""]]],
+  const blocks = [["todo", "Build", "#3E8E6E", [["today", "Today", todayOpen || ""], ["calendar", "Calendar", ""], ["projects", "Projects", projectAlerts(c) || ""], ["mindmap", "Mindmap", ""], ["stats", "Stats", ""]]],
+    ["meals", "Chores", "#6A3A22", [["meals", "Meals", deals || ""]]], ["read", "Leisure", "#E07A2B", [["reading", "Reading", ""]]], ["friends", "Friends", "#8B62AE", [["friends", "Friends", friendsDue(c.today) || ""]]],
     ["money", "", "#3F62B5", [["spending", "Spending", ""]]]];   // 记账：不是大类，用油画的那个蓝
   // 当前页那一项底下垫一块青柠（.snav-pill）：换页时它从旧的那项滑到新的那项（换页过渡里有名字，css 里 snav-pill）
-  const link = ([v, t, n]) => '<a href="#' + v + '" class="' + (view === v ? "on" : "") + '" title="' + t + '">' + (view === v ? '<i class="snav-pill" aria-hidden="true"></i>' : "") + icon(v) + "<span>" + t + "</span>" + (n ? "<b>" + n + "</b>" : "") + "</a>";
+  const link = ([v, t, n]) => '<a href="#' + v + '" class="' + (view === v ? "on" : "") + '" title="' + t + '">' + (view === v ? '<i class="snav-pill" aria-hidden="true"></i>' : "") + navIcon(v) + "<span>" + t + "</span>" + (n ? "<b>" + n + "</b>" : "") + "</a>";
   const st = sync.getStatus();
   // 收起来只剩一列图标（记在这台设备上）：名字放进 title，角标缩成一个点
-  const min = Boolean(store.local().sideMin);
+  const min = sideFolded(view);
   return '<div class="brand">' + ballHTML() + "<h1>苦昼短</h1>" +
     '<button type="button" class="icon-btn side-tog" data-act="side-toggle" aria-expanded="' + !min + '" aria-label="' + (min ? "Show" : "Hide") + ' the sidebar labels" title="' + (min ? "Expand" : "Collapse") + '">' + icon(min ? "right" : "left") + "</button></div>" +
     '<nav class="snav">' + blocks.map(([b, g, fallback, links]) => '<div class="sblock" data-b="' + b + '" style="--tint:' + esc(tint(g, fallback)) + '">' + links.map(link).join("") + "</div>").join("") + "</nav>" +
@@ -123,10 +139,11 @@ function captureKeep() {
     });
   }
   const a = document.activeElement;
-  return { keep, active: a?.dataset?.keep && keepRoot(a) ? keepRoot(a) + "|" + a.dataset.keep : "" };
+  const button = a?.matches?.("#main button, #main a[href], #main [role=button], #side button, #side a[href], #pool button, #pool [role=button], #dock button") ? describe(a, { cls: false }) : "";
+  return { keep, active: a?.dataset?.keep && keepRoot(a) ? keepRoot(a) + "|" + a.dataset.keep : "", button };
 }
 
-function restoreKeep({ keep, active }) {
+function restoreKeep({ keep, active, button }) {
   for (const [k, v] of Object.entries(keep)) {
     const cut = k.indexOf("|");
     const el = document.querySelector("#" + k.slice(0, cut) + ' [data-keep="' + k.slice(cut + 1) + '"]');
@@ -138,6 +155,8 @@ function restoreKeep({ keep, active }) {
       try { el.setSelectionRange(v.start, v.end); } catch { /* number / date 输入框不支持 */ }
     }
   }
+  // 按钮也一样：重画以后焦点不掉到 body 上，用键盘的人连按回车翻页、不用从头 Tab
+  if (button && (!document.activeElement || document.activeElement === document.body)) focusAgain(button);
 }
 
 let raf = 0;
@@ -176,25 +195,29 @@ function draw() {
   const view = route();
   document.body.dataset.view = view;
   document.body.classList.toggle("phone", phone);
-  document.body.classList.toggle("side-min", !phone && Boolean(store.local().sideMin));
+  document.body.classList.toggle("side-min", !phone && sideFolded(view));
   const kept = captureKeep();
   side.innerHTML = phone ? "" : sidebarHTML(c, view);
   if (!phone) spend.view(view === "spending");   // 电脑看着 Spending 时每次同步都带上记账（js/spend.js 的 due；手机上是拉下来那页自己说）
   if (view === "spending") showDesk();
-  else main.innerHTML = view === "calendar" ? calendarHTML(c) : view === "projects" ? projectsHTML(c) : view === "stats" ? statsHTML(c) : view === "meals" ? mealsHTML(c) : view === "shop" ? shopHTML(c, phone) : view === "settings" ? settingsHTML(phone) : view === "reading" ? readingHTML(phone) : view === "ideas" ? ideasPhoneHTML(c) : view === "friends" ? friendsHTML(c) : todayHTML(c, phone);
+  else main.innerHTML = view === "calendar" ? calendarHTML(c) : view === "projects" ? projectsHTML(c) : view === "mindmap" ? mindmapHTML(phone) : view === "stats" ? statsHTML(c) : view === "meals" ? mealsHTML(c) : view === "shop" ? shopHTML(c, phone) : view === "settings" ? settingsHTML(phone) : view === "reading" ? readingHTML(phone) : view === "ideas" ? ideasPhoneHTML(c) : view === "friends" ? friendsHTML(c) : todayHTML(c, phone);
+  if (main.style.transform) { main.style.transform = ""; main.style.transition = ""; }   // 从左边缘拖回来的那一下（js/ui/swipeback.js）留下的位移
   placePills();
   marquees(main);   // 手机今天页展开那一行放不下的「For …」链：自己滚
   if (document.startViewTransition) nameParts(main, true);
   rollNumbers();
+  titleKeep();   // 换页标题的乱码 / 套色放到一半被重画打断：接着放完（js/motion.js）
   // 打开阅读页：同步时顺便拉一次阅读表格的列表（查重用）
   reading.want(view === "reading");
   if (view === "reading" && lastView !== "reading" && sync.configured()) sync.sync();
   lastView = view;
-  const showPool = !phone && view === "calendar" && store.local().pool;
+  const showPool = !phone && poolOpen(view);   // Year 上不排东西，开关本身不动
   pool.hidden = !showPool;
   pool.innerHTML = showPool ? poolHTML(c) : "";
   const hadDock = document.body.classList.contains("has-dock");
-  dock.innerHTML = dockHTML(c, view === "today" && shownDate() === c.today && (!phone || Boolean(store.local().url)), (t) => (store.isChore(t) ? choreDockHTML() : null));
+  if (view !== "today") closeSheet();   // 手机的挡板只在今天页上展开
+  dock.innerHTML = dockHTML(c, view === "today" && shownDate() === c.today && (!phone || Boolean(store.local().url)), (t) => (store.isChore(t) ? choreDockHTML() : null), phone);
+  document.body.classList.toggle("sheet-open", phone && sheetOpen() && Boolean(dock.querySelector(".dk-open")));   // 挡板开着：今天页底下那个圆盘让开
   document.body.classList.toggle("has-dock", Boolean(dock.innerHTML));
   document.body.classList.toggle("timing", Boolean(store.timer()));   // 地平线（白天的网点、夜里的霓虹网格地面）只在有任务正在计时的时候出现
   if (!hadDock) dock.firstElementChild?.classList.add("enter");   // 只在浮条刚出现时滑上来，重画时不闪
@@ -209,7 +232,9 @@ function draw() {
   refreshEditor();
   refreshProjectEditor();
   goalsAfterRender();   // 右栏滚回原来的地方（要在连线重画之前，线才量得对）
+  ecoAfterRender();     // 生态圈按那一栏的宽度缩放（也在连线之前）
   linksAfterRender();
+  boardsAfterRender();   // Mindmap 页：白板放回原来看的地方
   refreshMealEditor();
   refreshFriendEditor();
   restoreKeep(kept);   // 弹层也画完了再放回去
@@ -271,6 +296,7 @@ function tickDay() {
   if (t !== lastToday) {
     lastToday = t;
     store.settleLists();
+    store.settleLow();
     store.ensureToday();
     render();
   } else if (route() === "today" && (!phoneMQ.matches || store.local().url)) renderSun(store.ctx(), shownDate());   // 小太阳每分钟走一点；在计时的那段也长一点
@@ -283,14 +309,18 @@ booted = true;
 initDateTyping();
 initFx();
 setFx(store.local().fx !== false);
+setMotion(store.local().motion === true);   // 系统要求减少动态时也照常动（设置里勾的，js/calm.js）
 initModal();
 initSelect();
 initToday(render);
 initCalendar(render);
 initProjects(render);
+initRepeat();
 initGoals(render);
 initLinks();
 initIdeas(render);
+initBoards(render);
+initEco();
 initSettings();
 initEditor();
 initDnd((payload, target) => (target.startsWith("gcol:") ? goalDrop(payload, target) : target.startsWith("m") ? mealDrop(payload, target) : handleDrop(payload, target)));
@@ -304,14 +334,18 @@ initMeals(render);
 initFriends(render);
 initSun();
 
+let yearsSeen = JSON.stringify(store.setting("spend-years") || null);
 store.subscribe((meta) => {
-  if (meta.pulled) { adoptGroups(); store.adoptMarks(); store.adoptColors(); store.settleIdeas(); store.adoptQuads(); store.adoptLists(); store.settleLists(); }
-  if (meta.local) setFx(store.local().fx !== false);
+  if (meta.pulled) { adoptGroups(); store.adoptMarks(); store.adoptColors(); store.settleIdeas(); store.adoptQuads(); store.adoptLists(); store.adoptSteps(); store.adoptWeekly(); store.repairWeekly(true); store.rescueRows(); store.settleLists(); store.settleLow(); store.adoptPeriod(); }
+  if (meta.local) { setFx(store.local().fx !== false); setMotion(store.local().motion === true); }
   if (!meta.quiet) render();
   else paintSync();
   if (meta.dirty) sync.queue();
   // 记账的汇率在 Settings 里（spend-fx）：改了（这台设备或同步过来的）记账那两块跟着换算
   if (fxChanged()) { if (desk && desk.el.isConnected) desk.refresh(); refreshIsland(); }
+  // All years 的设置（spend-years，在主表格的 Settings 里）：别的设备改了、同步过来，Spending 页跟着重画
+  const yk = JSON.stringify(store.setting("spend-years") || null);
+  if (yk !== yearsSeen) { yearsSeen = yk; if (desk && desk.el.isConnected) desk.refresh(); }
 });
 store.onUndo((label, before) => toast(label, () => store.undo(before)));
 reading.subscribe(() => { if (route() === "reading") render(); });
@@ -324,6 +358,11 @@ spend.subscribe((meta) => {
   paintLefts();   // 今天页 Spend 左边的「… left」
 });
 initIsland({ isPhone: () => phoneMQ.matches, onToday: () => route() === "today" && document.getElementById("modal").hidden });
+// 手机上别的页：从左边缘往右拖回 Today（js/ui/swipeback.js）
+initSwipeBack({ isPhone: () => phoneMQ.matches, onSub: () => route() !== "today", blocked: () => !document.getElementById("modal").hidden || islandOpen(), back: () => { location.hash = "#today"; } });
+// 手机、平板上整页不能缩放（她 2026-12-04 要的；css/app.css 的 pointer: coarse 那条也是）：iPhone 双指一捏先发 gesturestart，拦下它就不缩。
+// Mac 上的 Safari 触控板也发这个事件，所以只在手指操作的设备上拦。Mindmap 的双指缩放走 pointer 事件，不受影响
+if (matchMedia("(pointer: coarse)").matches) for (const t of ["gesturestart", "gesturechange"]) document.addEventListener(t, (e) => e.preventDefault());
 // 电脑上 Spending 页：按 N 记一笔，按 / 跳到搜索（正在打字的时候不算）
 addEventListener("keydown", (e) => {
   if ((e.key !== "n" && e.key !== "/") || e.metaKey || e.ctrlKey || e.altKey || phoneMQ.matches || route() !== "spending" || !desk) return;
@@ -333,7 +372,7 @@ addEventListener("keydown", (e) => {
 });
 sync.onStatus(paintSync);
 
-addEventListener("hashchange", () => { closeModal(); animateNext("page"); render(); scrollTo(0, 0); });
+addEventListener("hashchange", () => { closeModal(); animateNext(pageMove(lastView, route(), phoneMQ.matches)); render(); scrollTo(0, 0); });
 // 弹层里的日期框填完、离开了：填的时候没重画的编辑框（js/ui/modal.js 的 fillingDate）这时补画一次
 on(document, "focusout", "#modal input[type=date]", () => setTimeout(render, 0));
 phoneMQ.addEventListener("change", () => { closeIsland(); render(); });
@@ -342,9 +381,15 @@ document.addEventListener("visibilitychange", () => {
   else { tickDay(); syncThenLog(); }
 });
 addEventListener("online", () => syncThenLog());
-// 页面看得见的时候每 30 秒拉一次（她 10-25 要的：手机上改了，电脑这边没事就拉一下）；拉回来没变化不重画（store / spend 的 quiet）。
-// 点回这个窗口（focus）时离上次同步超过 10 秒也马上拉一次
-setInterval(() => { if (document.visibilityState === "visible") syncThenLog(); }, 30000);
+// 页面看得见的时候轮询（她 10-25 要的：手机上改了，电脑这边没事就拉一下）：刚动过键鼠的三分钟里每 10 秒，
+// 没动静回到每 30 秒。表格那边对「什么都没变」的轮询有快路径（Code.gs 看章就答，不开表格），10 秒也便宜；
+// 拉回来没变化不重画（store / spend 的 quiet）。点回这个窗口（focus）时离上次同步超过 10 秒也马上拉一次
+let beat = 0;
+setInterval(() => {
+  if (document.visibilityState !== "visible") return;
+  beat++;
+  if (Date.now() - lastInput < 180000 || beat % 3 === 0) syncThenLog();
+}, 10000);
 addEventListener("focus", () => { if (Date.now() - sync.lastAt > 10000) syncThenLog(); });
 setInterval(() => { tickDay(); tintSky(); }, 60000);   // 天色跟着钟点慢慢变（js/day.js 的 skyAt）
 
@@ -363,7 +408,10 @@ on(document, "click", "[data-act=theme-flip]", () => {
 // 点分段开关：这次重画算用户点的（选中的那块滑过去）；那个开关自己已经要了别的过渡的，不改它
 on(document, "click", "#main .seg > button", () => animateSoft());
 initEdgeGlow();
-on(document, "click", "[data-act=side-toggle]", () => store.setLocal({ sideMin: !store.local().sideMin }));
+on(document, "click", "[data-act=side-toggle]", () => {
+  if (autoFold(route())) { sideKept = !sideKept; render(); }
+  else store.setLocal({ sideMin: !store.local().sideMin });
+});
 
 // 装到主屏后没网也能打开（只在 https 上，也就是 GitHub Pages）。网页本身用存着的那份秒开（sw.js）；
 // 新版装好、接管了（controllerchange）：打开以后还没碰过屏幕 / 键盘就直接刷新成新版，碰过了只弹一句、点 Reload 再刷（不打断正在做的）
@@ -408,5 +456,5 @@ setInterval(autoReload, 60000);
 render();
 // 今天该自己出现的、过了那天回 Pool 的，要等表格里的数据拉下来再看；连不上就 6 秒后用本机的
 if (sync.configured()) await Promise.race([syncThenLog(), new Promise((r) => setTimeout(r, 6000))]);
-else { adoptGroups(); store.adoptMarks(); store.adoptColors(); store.settleIdeas(); store.adoptQuads(); store.adoptLists(); store.settleLists(); }
+else { adoptGroups(); store.adoptMarks(); store.adoptColors(); store.settleIdeas(); store.adoptQuads(); store.adoptLists(); store.adoptSteps(); store.adoptWeekly(); store.repairWeekly(); store.rescueRows(); store.settleLists(); store.settleLow(); store.adoptPeriod(); }
 store.ensureToday();

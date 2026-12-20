@@ -48,14 +48,14 @@ export default function (core) {
   // 那天这个计划的那一行（直接看数据，不走 ctx：同一次改动里刚建的也找得到）
   const rowOf = (planId, date) => all("tasks").filter((t) => t.date === date && t.projectId === planId && L.isRow(t)).sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0))[0] || null;
 
-  // 那天这个计划的那一行；没有就建一条（ID pd:<计划>:<日期>，generated：哪台设备真改过都比它新）
+  // 那天这个计划的那一行；没有就建一条（ID 每次新的，见 js/lists.js 的 rowId；generated：哪台设备真改过都比它新）
   function ensureRow(planId, date) {
     const p = get("projects", planId);
     if (!p) return "";
     const hit = rowOf(planId, date);
     if (hit) return hit.id;
     const id = L.rowId(planId, date, (x) => Boolean(get("tasks", x)));
-    change(() => put("tasks", { id, date, title: p.name, est: Number(p.rule?.min) || 0, actual: null, status: "", reason: "", optional: false, deep: planDeep(planId),
+    change(() => put("tasks", { id, date, title: p.name, est: L.planMin(p), actual: null, status: "", reason: "", optional: false, deep: planDeep(planId),
       projectId: planId, group: "", itemId: "", times: "", desc: "", order: nextOrder(date) }, { generated: true }));
     return id;
   }
@@ -77,7 +77,8 @@ export default function (core) {
         steps = carry.steps.map((s) => ({ ...s, done: false }));
       } else steps = (cfg.steps || []).map((s) => ({ t: s.t, min: Number(s.min) || 0, done: false }));
       const title = item.title;
-      const est = carry ? steps.reduce((a, s) => a + (Number(s.min) || 0), 0) || Number(item.est) || 0 : Number(item.est) || 0;
+      const own = L.estOf(item, plan);   // 这一项自己写的时间，没写就是计划的默认
+      const est = carry ? steps.reduce((a, s) => a + (Number(s.min) || 0), 0) || own : own;
       put("tasks", { id, date, title, est, actual: null, status: "", reason: "", optional: false, deep: planDeep(plan.id), projectId: plan.id, group: "", itemId,
         times: "", desc: L.withSteps("", steps), order: nextOrder(date) });
     }, "Added " + item.title);
@@ -170,7 +171,7 @@ export default function (core) {
       if (!raw.trim()) continue;
       const body = raw.trim().replace(/^[-*+•·|]\s+(\[[ xX]\]\s+)?/, "");
       const x = PT.parseLine(body);
-      if (/^\s{2,}/.test(raw) && rows.length) rows[rows.length - 1].steps.push({ t: x.title, min: x.est || 0 });
+      if (/^\s{2,}/.test(raw) && rows.length) rows[rows.length - 1].steps.push({ t: x.title, min: x.est || 0, raw: body });   // 缩进的行接进那一项的备注
       else rows.push({ ...x, steps: [] });
     }
     let order = all("items").filter((i) => i.projectId === planId).reduce((m, i) => Math.max(m, Number(i.order) || 0), 0);
@@ -180,7 +181,7 @@ export default function (core) {
         const id = newId();
         const est = r.est ?? (r.steps.reduce((a, s) => a + s.min, 0) || 0);
         put("items", { id, projectId: planId, module: section || "", title: r.title, est, origEst: null, order: ++order });
-        plan = cfgPatch(plan, id, { n: r.n ?? 1, perWeek: r.perWeek || 0, steps: r.steps, note: r.note || "" });
+        plan = cfgPatch(plan, id, { n: r.n ?? 1, perWeek: r.perWeek || 0, steps: [], note: L.noteWith(r.note || "", r.steps) });
         ids.push(id);
       }
       put("projects", plan);
@@ -208,15 +209,15 @@ export default function (core) {
   const planText = (planId) => { const s = planShape(planId); return s ? PT.format(s) : ""; };
 
   // 粘贴：planId 空 = 新建（放进 group 这个项目，文字里没写计划名就用 name）；有 = 按名字 / 代号更新那个计划。
-  // laterOf(分区名) = 预览里她勾的 Later（不给就按认出来的）。返回 { planId, gone: 新文字里没有的旧项 [{ id, title, used }] }
-  function pastePlan(text, { planId = "", group = "", laterOf = null, name = "" } = {}) {
+  // laterOf(分区名) = 预览里她勾的 Later（不给就按认出来的）；min = 新建框里填的 Default minutes。返回 { planId, gone: 新文字里没有的旧项 [{ id, title, used }] }
+  function pastePlan(text, { planId = "", group = "", laterOf = null, name = "", min = 0 } = {}) {
     const parsed = PT.parse(text);
     if (!parsed.sections.length && !parsed.name) return null;
     const flat = parsed.sections.flatMap((s) => s.items.map((i) => ({ ...i, section: s.name, later: laterOf ? Boolean(laterOf(s.name)) : s.later })));
     let id = planId, gone = [];
     change(() => {
       if (!id) {
-        id = saveProject({ name: parsed.name || name || "New plan", group, kind: "regular", place: "pool", start: parsed.start, deadline: parsed.end, rule: { notes: parsed.notes, items: {} } });
+        id = saveProject({ name: parsed.name || name || "New plan", group, kind: "regular", place: "pool", start: parsed.start, deadline: parsed.end, rule: { notes: parsed.notes, items: {}, min } });
       }
       let p = get("projects", id);
       p = { ...p, name: parsed.name || p.name, start: parsed.start || p.start || "", deadline: parsed.end || p.deadline || "", rule: { ...(p.rule || {}), notes: parsed.notes } };
@@ -229,7 +230,8 @@ export default function (core) {
         const itemId = prev || newId();
         const row = prev ? get("items", prev) : { id: itemId, projectId: id, origEst: null };
         put("items", { ...row, title: it.title, module: it.section, est: it.est, order: ++order });
-        p = cfgPatch(p, itemId, { n: it.n, perWeek: it.perWeek, steps: it.steps, note: it.note, later: it.later });
+        // 缩进的那几行接进备注（不再是能勾的步骤，她 2026-11-05 晚定的）
+        p = cfgPatch(p, itemId, { n: it.n, perWeek: it.perWeek, steps: [], note: L.noteWith(it.note, it.steps), later: it.later });
       }
       put("projects", p);
       gone = m.gone.map((o) => ({ id: o.id, title: o.title, used: linesOf(o.id).length > 0 }));
@@ -241,6 +243,19 @@ export default function (core) {
   // 记下换的那天；旧的 Total 计划变成普通的计划（项留着，都是 Once）；以前「总时长」那一大块（和计划同名的项）、
   // 还有以前在计划上直接加任务时顺手建的项（分区 Added）拿掉，它们的任务变回计划自己的一条（她 2026-10-26 说没挑 Pool 的就该是计划本身，不拆成子项）
   // 以前每一次的名字后面带的 #k 拿掉（她 2026-10-27 说没用）
+  // 以前存的步骤并进备注（她 2026-11-05 晚说的：只勾 task，没用过这么细的步骤）：还有 steps 的项，按行接到备注后面、steps 清空；
+  // 只动有 steps 的，做过一次就不会再动。打开页面、拉完数据时跑（js/main.js）
+  function adoptSteps() {
+    const fix = all("projects").filter((p) => Object.values(p.rule?.items || {}).some((c) => Array.isArray(c?.steps) && c.steps.length));
+    if (!fix.length) return;
+    change(() => {
+      for (const p of fix) {
+        const items = Object.fromEntries(Object.entries(p.rule.items).map(([id, c]) => [id, c?.steps?.length ? { ...c, note: L.noteWith(c.note, c.steps), steps: [] } : c]));
+        put("projects", { ...p, rule: { ...p.rule, items } });
+      }
+    }, "", { quiet: true });
+  }
+
   function adoptLists() {
     const fix = [];
     for (const p of all("projects")) {
@@ -269,5 +284,5 @@ export default function (core) {
     return fix.length > 0;
   }
 
-  return { itemCfg, setItemCfg, setPlanNotes, setSectionLater, rowOf, ensureRow, placeItem, moveLine, moveBlock, blockToPool, tickLine, tickStep, backToPool, settleLists, addPoolLines, planShape, planText, pastePlan, adoptLists };
+  return { itemCfg, setItemCfg, setPlanNotes, setSectionLater, rowOf, ensureRow, placeItem, moveLine, moveBlock, blockToPool, tickLine, tickStep, backToPool, settleLists, addPoolLines, planShape, planText, pastePlan, adoptLists, adoptSteps };
 }

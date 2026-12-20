@@ -3,10 +3,11 @@
 // 计划（2026-10-25 起）：一个计划一天一行，整块计时；下面是这天从它 Pool 拖进来的几项，像便条（勾 = 这一次做了，有步骤的点开勾步骤）。
 // 手机上：看今天前后各 5 天的任务、给任务标结果、计时、加任务；右上角齿轮进去只有白天黑夜和连表格。计划都在电脑上做。
 
+import { reduced } from "../calm.js";
 import * as store from "../store.js";
 import * as sync from "../sync.js";
 import * as E from "../engine.js";
-import { esc, on, icon } from "../dom.js";
+import { esc, on, icon, swipeDir } from "../dom.js";
 import { fmtDay, fmtShort, fmtMin, fmtHours, hoursOf, addDays, diffDays, weekday, startOfWeek, WEEKDAYS } from "../dates.js";
 import * as S from "../stats.js";
 import * as F from "../friends.js";
@@ -19,7 +20,7 @@ import * as R from "../routines.js";
 import * as L from "../lists.js";
 import { heroHTML, stripHTML, colorOf, badgeOf, projectOptions, pickable, pickTarget, segHTML, toast, STATUS, ballHTML, taskChainHTML, groupsOf } from "./common.js";
 import { openTaskEditor } from "./editor.js";
-import { pickedId, pick, timeable, elapsed } from "./timer.js";
+import { pickedId, pick, timeable, elapsed, openSheet } from "./timer.js";
 import { animateNext, slideDay } from "../motion.js";
 import { cheer } from "../fx.js";
 import { openMenu } from "./select.js";
@@ -28,8 +29,8 @@ import { withHTML, taskMeetHTML, withText, takeWith } from "./friends.js";
 import { choreHTML } from "./chores.js";
 import { scoreHTML } from "./scores.js";
 import { quadHTML } from "./quads.js";
-import { openEntry } from "./island.js";
-import { monthLeft } from "./money.js";
+import { openEntry, islandOpen } from "./island.js";
+import { monthLeft, balanceSince, balanceText } from "./money.js";
 
 const openDesc = new Set();
 const logOpen = new Set();   // 已经有计时记录、又点了「+ time」要再补一段的任务
@@ -40,6 +41,7 @@ let focus = "";   // 点开的那一行（四个状态按钮只在这一行）
 const addTarget = {};   // 加任务框里选的是哪个项目 / 计划（日期 → 下拉的值）：能选「和谁」的大类要多画一块
 const ideaDraft = {};   // 加任务框里从灵感池挑中的那条（日期 → 灵感 id）：任务建好后挂上去，池子里就划掉了
 let addOpen = "";       // 哪一天的加任务框展开着（下面那排选项）。自己记着，不靠焦点猜——见 initToday 里的 setAddOpen
+let wishOn = "";        // 哪一天的加任务框正在写 ✨（显化的一行字，送进阅读表格的 Manifest 页；她 2026-11-28 要的）
 let timeEdit = "";      // 正在改头尾的那一段（「任务 id#第几段」）
 const lineOpen = new Set();   // 点开了的那几项（看步骤、备注、Back to the pool）
 let notesShown = "";    // 哪一行把计划的 Notes 摊开了（那一行的任务 id）
@@ -61,16 +63,18 @@ export function timeEditing() { return timeEdit; }
 export function timeRangeHTML(x) {
   return x.from ? '<button type="button" class="tm-at num" data-act="time-edit" data-tid="' + x.id + '" title="Change the times">' + esc(x.from) + "–" + esc(x.to) + "</button> · " : "";
 }
-function timesHTML(c, t, list, form) {
+// offer：手机上「+ time」只放在计时记录后面（她 2026-11-28：不常用，别和 Done / Delay / Drop 挤一排）；一段都还没有时单独一行
+function timesHTML(c, t, list, form, offer = false) {
   const run = store.timer();
   const live = run?.taskId === t.id;
   const canLog = t.status === "done" || t.status === "delay";
-  if (!list.length && !live) return "";
+  const more = (canLog || offer) && !form ? '<button type="button" class="tm more-time" data-act="time-more">+ time</button>' : "";
+  if (!list.length && !live) return offer && more ? '<div class="times">' + more + "</div>" : "";
   return '<div class="times">' + (live ? '<span class="tm live"><i></i><b class="num" data-since="' + run.start + '">' + elapsed(run.start) + "</b></span>" : "") +
     list.map((x) => (timeEdit === x.id && x.from ? timeEditHTML(x, t) : '<span class="tm">' + timeRangeHTML(x) + fmtMin(x.min) +
       '<button type="button" class="tm-x" data-act="time-del" data-tid="' + x.id + '" aria-label="Delete this time">×</button></span>')).join("") +
     (list.length > 1 ? '<span class="tm sum">= ' + fmtMin(store.timeTotal(t.id)) + "</span>" : "") +
-    (canLog && !form ? '<button type="button" class="tm more-time" data-act="time-more">+ time</button>' : "") + "</div>";
+    more + "</div>";
 }
 
 // 补记用了多久：填「用了几小时几分、几点结束」记一段。标了 Done 还没记过的直接出来（预填预计分钟）；别的点「+ time」才出来
@@ -131,13 +135,14 @@ function rowHTML(c, t, tasks, phone = false, openId = "") {
     '<button type="button" class="chip mv" data-act="row-move" data-to="-1" aria-label="Move up" title="Move up (Alt+↑)"' + (k > 0 ? "" : " disabled") + ">↑</button>" +
     '<button type="button" class="chip mv" data-act="row-move" data-to="1" aria-label="Move down" title="Move down (Alt+↓)"' + (k < tasks.length - 1 ? "" : " disabled") + ">↓</button></span>" : "";
   const chips = '<div class="chips' + (open ? "" : " hov") + '">' + STATUS.map(([s, label]) => '<button type="button" class="chip' + (t.status === s ? " on" : "") + '" data-act="status" data-s="' + s + '">' + label + "</button>").join("") +
-    (open && t.status === "delay" && !list.length && !form ? '<button type="button" class="chip ghost" data-act="time-more">+ time</button>' : "") + mv + "</div>";
+    (open && !phone && t.status === "delay" && !list.length && !form ? '<button type="button" class="chip ghost" data-act="time-more">+ time</button>' : "") + mv + "</div>";
   const total = store.timeTotal(t.id);
   const side = open ? "" : '<span class="rside">' +
     (running ? '<span class="tm live"><i></i><b class="num" data-since="' + run.start + '">' + elapsed(run.start) + "</b></span>" : total ? '<span class="num">' + fmtMin(total) + "</span>" : "") +
     (t.status ? '<b class="stw">' + STATUS_WORD[t.status] + "</b>" : "") + "</span>";
   return '<div class="row st-' + (t.status || "open") + (t.optional ? " opt" : "") + (fresh ? " enter" : "") + (picked ? " picked" : "") + (running ? " running" : "") + (open ? " open" : "") + '" data-id="' + t.id + '" style="--i:' + tasks.indexOf(t) + '">' +
-    '<div class="est num" data-drag-row title="Drag to reorder"><b>' + t.est + '</b><i class="grip"></i></div>' +
+    // 左边那一格的大概多久：每一行一个写法（30、1h30、3h，L.estText；她 2026-11-06 定的）
+    '<div class="est num" data-drag-row title="Drag to reorder"><b>' + (L.estText(t.est) || "—") + '</b><i class="grip"></i></div>' +
     '<div class="bar" style="--bar:' + colorOf(t) + '"></div>' +
     '<div class="body"><div class="line">' +
     '<div class="task" data-act="desc">' + (t.optional ? '<span class="tag">Optional</span>' : "") + esc(t.title) +
@@ -147,7 +152,7 @@ function rowHTML(c, t, tasks, phone = false, openId = "") {
     (!open && withText(t.id) ? ' <span class="wth">' + esc(withText(t.id)) + "</span>" : "") +
     (t.desc && !desc ? '<span class="more"> ⋯</span>' : "") + "</div>" + side +
     (phone ? "" : '<button class="icon-btn" type="button" data-act="edit" aria-label="Edit task">' + icon("more") + "</button>") +
-    "</div>" + (open ? taskChainHTML(t, 2) + timesHTML(c, t, list, form) : "") +
+    "</div>" + (open ? taskChainHTML(t, 2) + timesHTML(c, t, list, form, phone && t.status === "delay") : "") +
     (desc ? '<textarea class="desc" data-act="desc-input" data-keep="desc-' + t.id + '" placeholder="Details">' + esc(t.desc || "") + "</textarea>" : "") +
     (open || !phone ? chips : "") +
     (open && meetable(t) ? taskMeetHTML(t.id) : "") +
@@ -168,16 +173,19 @@ function lineHTML(t, phone) {
   const open = lineOpen.has(t.id), done = t.status === "done";
   const spent = store.timeTotal(t.id);   // 以前的整块计划留下来的、记过时间的那几条
   let h = '<div class="ls-ln' + (t.status ? " " + t.status : "") + '"><button type="button" class="ls-cb" data-act="ls-tick" data-line="' + t.id + '" aria-pressed="' + done + '" aria-label="' + esc((done ? "Not done: " : "Done: ") + t.title) + '">✓</button>' +
-    '<button type="button" class="ls-tx" data-act="ls-open" data-line="' + t.id + '" aria-expanded="' + open + '">' + esc(t.title) + (t.status === "delay" ? " <small>back to the pool</small>" : "") + "</button>" +
-    '<span class="ls-sz">' + [steps.length ? ticked + "/" + steps.length : "", spent ? fmtMin(spent) + " logged" : L.sizeOf(t.est)].filter(Boolean).join(" · ") + "</span></div>";
+    '<button type="button" class="ls-tx" data-act="ls-open" data-line="' + t.id + '" aria-expanded="' + open + '">' + esc(t.title) + (t.status === "delay" ? " <small>back to the pool</small>" : "") + (!phone && !open && L.stepsOf(t.desc).rest ? '<span class="more"> ⋯</span>' : "") + "</button>" +
+    '<span class="ls-sz">' + [steps.length ? ticked + "/" + steps.length : "", spent ? fmtMin(spent) + " logged" : L.estText(t.est)].filter(Boolean).join(" · ") + "</span></div>";
   if (!open) return h;
   if (steps.length) {
     h += '<div class="ls-steps">' + steps.map((s, k) => '<div class="ls-step' + (s.done ? " done" : "") + '"><button type="button" class="ls-cb" data-act="ls-step" data-line="' + t.id + '" data-k="' + k + '" aria-pressed="' + s.done + '" aria-label="' + esc(s.t) + '">✓</button>' +
-      '<span class="ls-tx">' + esc(s.t) + '</span><span class="ls-sz">' + L.sizeOf(s.min) + "</span></div>").join("") + "</div>";
+      '<span class="ls-tx">' + esc(s.t) + '</span><span class="ls-sz">' + L.estText(s.min) + "</span></div>").join("") + "</div>";
   }
   const note = t.itemId ? store.itemCfg(t.itemId).note : "";
   const back = !phone && !t.status ? '<button type="button" class="link" data-act="ls-back" data-line="' + t.id + '">Back to the pool</button>' : "";
-  return h + (note || back ? '<p class="ls-more">' + (note ? "<span>" + esc(note) + "</span>" : "") + back + "</p>" : "");
+  // 这一次自己的 Details（电脑；和日历周视图里点开这一项写的是同一份，步骤以外的字）
+  const rest = L.stepsOf(t.desc).rest;
+  const details = phone ? "" : '<textarea class="desc ls-desc" data-act="ls-desc" data-line="' + t.id + '" data-keep="desc-' + t.id + '" rows="' + Math.min(12, Math.max(2, rest.split("\n").length + 1)) + '" placeholder="Notes for this day">' + esc(rest) + "</textarea>";
+  return h + details + (note || back ? '<p class="ls-more">' + (note ? "<span>" + esc(note) + "</span>" : "") + back + "</p>" : "");
 }
 
 // 计划那一行：整块计时（点了选中、底部浮条 Start，和别的任务一样），和别的任务一样有 Done / Delay / Drop（她 2026-10-26 要回来的：Work、IELTS 这种要能标完成）。
@@ -204,18 +212,18 @@ function planRowHTML(c, b, tasks, phone, openId) {
     (live.length ? '<b class="ls-cnt num">' + done + "/" + live.length + "</b>" : "") + (t?.status ? '<b class="stw">' + STATUS_WORD[t.status] + "</b>" : "") + "</span>";
   // 状态按钮：电脑上收着时停上去浮出来，展开了一直在；手机上只有展开的那一行有
   const chips = t ? '<div class="chips' + (open ? "" : " hov") + '">' + STATUS.map(([s, label]) => '<button type="button" class="chip' + (t.status === s ? " on" : "") + '" data-act="status" data-s="' + s + '">' + label + "</button>").join("") +
-    (open && t.date <= c.today && !form ? '<button type="button" class="chip ghost" data-act="time-more">+ time</button>' : "") +
+    (open && !phone && t.date <= c.today && !form ? '<button type="button" class="chip ghost" data-act="time-more">+ time</button>' : "") +
     (open && notes ? '<button type="button" class="chip ghost" data-act="ls-notes" aria-expanded="' + (notesShown === t.id) + '">Plan notes</button>' : "") + "</div>" : "";
   const ids = [t?.id, ...lines.map((x) => x.id)].filter(Boolean).join(" ");
   return '<div class="row plan st-' + (t?.status || "open") + (t?.optional ? " opt" : "") + (fresh ? " enter" : "") + (picked ? " picked" : "") + (running ? " running" : "") + (open ? " open" : "") + (t ? "" : " virtual") + '"' + (t ? ' data-id="' + t.id + '"' : "") +
     ' data-ids="' + ids + '" data-plan="' + esc(plan.id) + '" data-date="' + d + '" style="--i:' + (t ? tasks.indexOf(t) : 0) + '">' +
-    '<div class="est num" data-drag-row title="Drag to reorder"><b>' + (L.sizeOf(sum) || "—") + '</b><i class="grip"></i></div>' +
+    '<div class="est num" data-drag-row title="Drag to reorder"><b>' + (L.estText(sum) || "—") + '</b><i class="grip"></i></div>' +
     '<div class="bar" style="--bar:' + esc(plan.color || "var(--c-None)") + '"></div>' +
     '<div class="body"><div class="line"><div class="task" data-act="desc">' + esc(t?.title || plan.name) + (t && E.isRoutine(t) ? ' <span class="rt" title="Routine">↻</span>' : "") +
     (t?.deep ? ' <span class="dp" title="Deep work">◆ Deep</span>' : "") + (t?.desc && !(open && openDesc.has(t.id)) ? '<span class="more"> ⋯</span>' : "") + "</div>" + side +
     (phone || !t ? "" : '<button class="icon-btn" type="button" data-act="edit" aria-label="Edit task">' + icon("more") + "</button>") + "</div>" +
     (lines.length ? '<div class="ls-lines">' + lines.map((x) => lineHTML(x, phone)).join("") + "</div>" : "") +
-    (open ? taskChainHTML(t, 2) + timesHTML(c, t, list, form) : "") +
+    (open ? taskChainHTML(t, 2) + timesHTML(c, t, list, form, phone && t.date <= c.today) : "") +
     (open && openDesc.has(t.id) ? '<textarea class="desc" data-act="desc-input" data-keep="desc-' + t.id + '" placeholder="Notes for this day">' + esc(t.desc || "") + "</textarea>" : "") +
     (open || !phone ? chips : "") +
     (open && notesShown === t.id && notes ? '<div class="ls-pnotes">' + esc(notes) + "</div>" : "") +
@@ -230,7 +238,7 @@ const listRowsHTML = (c, tasks, phone, openId) => L.dayBlocks(c, tasks).map((b) 
 // 以后某天：自动排的计划画成淡色预览（只看，不存；到那天才变成任务）
 function ghostsHTML(c, d) {
   return E.ghostsOn(c, d).map((g) => '<div class="row ghost" title="' + (g.kind === "regular" ? "Repeats — shows up on the day" : "Projected share — shows up on the day") + '">' +
-    '<div class="est num"><b>' + g.est + '</b></div><div class="bar" style="--bar:' + esc(g.plan.color) + '"></div>' +
+    '<div class="est num"><b>' + (L.estText(g.est) || "—") + '</b></div><div class="bar" style="--bar:' + esc(g.plan.color) + '"></div>' +
     '<div class="body"><div class="line"><div class="task">' + esc(g.title) + (g.kind === "regular" ? ' <span class="rt">↻</span>' : "") + "</div></div></div></div>").join("");
 }
 
@@ -241,7 +249,7 @@ function overdueHTML(c) {
   if (!od.length) return "";
   return '<section class="overdue"><div class="od-head"><b>' + od.length + " left behind</b><span>from earlier days</span>" +
     '<button type="button" class="link" data-act="od-toggle">' + (overdueOpen ? "Hide" : "Show") + "</button></div>" +
-    (overdueOpen ? "<ul>" + od.map((t) => '<li><i style="background:' + colorOf(t) + '"></i><span>' + esc(t.title) + "</span><em>" + fmtShort(t.date) + " · " + t.est + "m</em></li>").join("") + "</ul>" : "") +
+    (overdueOpen ? "<ul>" + od.map((t) => '<li><i style="background:' + colorOf(t) + '"></i><span>' + esc(t.title) + "</span><em>" + fmtShort(t.date) + (L.sizeOf(t.est) ? " · " + L.sizeOf(t.est) : "") + "</em></li>").join("") + "</ul>" : "") +
     '<div class="od-actions"><button type="button" class="btn" data-act="all-today">All to today</button></div></section>';
 }
 
@@ -301,18 +309,30 @@ function pickHTML(d, query) {
     (wants.length ? "<p>Want</p><ul>" + wants.map((r) => item("want-pick", "", r.title, r.tab, false)).join("") + "</ul>" : "");
 }
 
+// ✨ 键：开着时是青柠底；还有没送到阅读表格的（没网、表格里还是旧脚本）右上角一个小点
+function wishKeyHTML(d) {
+  const on = wishOn === d, n = reading.wishesWaiting();
+  const tip = on ? "Back to adding a task" : "Manifest: one line, saved to your reading Sheet" + (n ? " (" + n + " waiting to be sent)" : "");
+  return '<button type="button" class="wish-key' + (on ? " on" : "") + (n ? " waiting" : "") + '" data-act="wish" data-date="' + d + '" aria-pressed="' + on + '" aria-label="' + tip + '" title="' + tip + '">✨</button>';
+}
+
 // 加任务；电脑上多两个下拉：怎么重复、重复多久（一键排好整段时间）。◆ Deep = 这是要专心做的（选了计划就跟计划的默认）。
 // 名字后面带一段钟点（Reading 14:00-15:10）= 已经做完的，直接记成一条 Done。
 // 手机上多一个 Idea 开关：打开后 Add = 记进灵感池（不建任务），回电脑再归类、挑日子
+// ✨（2026-11-28）：点了这一行就变成写「显化」的一行字，Save = 排队送进阅读表格的 Manifest 页（日期 + 字），不建任务、不在这里留着。
+// 电脑上 ✨ 在这一行最左边，分钟框挪进点了才展开的那排；手机上 ✨ 在下面 Spend 那一行的最左边（她 11-28 又说靠左）
 function addHTML(c, d, phone = false) {
   const projects = pickable(c.projects);
   const target = addTarget[d] || "";
   const people = store.groupByName(store.groupOf(pickTarget(target)))?.friends;
-  return '<form class="add' + (addOpen === d ? " open" : "") + '" data-add="' + d + '" autocomplete="off">' +
-    '<div class="add-main"><input name="title" data-keep="add-title-' + d + '" placeholder="' + (phone || d > c.today ? "Add a task" : "Add a task, or log one: Reading 14:00-15:10") + '" enterkeyhint="done">' +
-    '<input name="est" class="min num" data-keep="add-est-' + d + '" type="number" inputmode="numeric" value="30" min="5" step="5" aria-label="Minutes">' +
-    '<button class="btn cta" type="submit">Add</button></div>' +
-    '<div class="add-more">' + (phone ? pjChipHTML(projects, target, d) : '<select name="project" data-keep="add-plan-' + d + '" aria-label="Project or plan">' + projectOptions(projects, target) + "</select>") +
+  const wish = wishOn === d;
+  const est = '<input name="est" class="min num" data-keep="add-est-' + d + '" type="number" inputmode="numeric" value="30" min="5" step="5" aria-label="Minutes">';
+  const hint = wish ? "What are you manifesting?" : phone || d > c.today ? "Add a task" : "Add a task, or log one: Reading 14:00-15:10";
+  return '<form class="add' + (addOpen === d ? " open" : "") + (wish ? " wish" : "") + '" data-add="' + d + '" autocomplete="off">' +
+    '<div class="add-main">' + (phone ? "" : wishKeyHTML(d)) + '<input name="title" data-keep="add-title-' + d + '" placeholder="' + hint + '" enterkeyhint="' + (wish ? "send" : "done") + '"' + (wish ? ' maxlength="300"' : "") + ">" +
+    (phone ? est : "") + '<button class="btn cta" type="submit">' + (wish ? "Save" : "Add") + "</button></div>" +
+    '<div class="add-more">' + (phone ? "" : '<label class="add-est">' + est + "<span>min</span></label>") +
+    (phone ? pjChipHTML(projects, target, d) : '<select name="project" data-keep="add-plan-' + d + '" aria-label="Project or plan">' + projectOptions(projects, target) + "</select>") +
     (people ? withHTML("add:" + d) : "") +
     '<label class="deep-tog" title="Deep work: focused, one thing at a time"><input type="checkbox" name="deep" data-keep="add-deep-' + d + '"><span>◆ Deep</span></label>' +
     (phone ? '<label class="deep-tog" title="Save it to Ideas instead of adding a task"><input type="checkbox" name="idea" data-keep="add-idea-' + d + '"><span>Idea</span></label>' : '<select name="repeat" aria-label="Repeat"><option value="">Doesn\'t repeat</option><option value="daily">↻ Every day</option>' +
@@ -321,7 +341,9 @@ function addHTML(c, d, phone = false) {
     "</div>" + (phone ? "" : '<div class="idea-pick" data-idea-pick="' + d + '">' + pickHTML(d, document.querySelector('[data-keep="add-title-' + d + '"]')?.value || "") + "</div>") + "</form>" +
     // 手机：右下角记一笔（她要的）——点了从底下升起记账面板里那张记一笔的（js/ui/island.js 的 openEntry），不用先往下拉开记账
     // Spend 左边灰的：当月预算还剩多少（她 10-24 要的；没定预算不显示，超了才是橙的）。记了一笔以后 main.js 的 paintLefts 换数
-    (phone ? '<div class="add-spendw">' + ((x) => '<span class="add-left num' + (x?.over ? " over" : "") + '" data-mleft' + (x ? "" : " hidden") + "><b>" + esc(x?.text || "") + "</b> left</span>")(monthLeft()) + '<button type="button" class="add-spend" data-act="spend-new" aria-label="Add a transaction" title="Add a transaction">' + icon("spending") + "<span>Spend</span></button></div>" : "");
+    (phone ? '<div class="add-spendw">' + wishKeyHTML(d) + ((x) => '<span class="add-left num' + (x?.over ? " over" : "") + '" data-mleft' + (x ? "" : " hidden") + "><b>" + esc(x?.text || "") + "</b> left</span>")(monthLeft()) + '<button type="button" class="add-spend" data-act="spend-new" aria-label="Add a transaction" title="Add a transaction">' + icon("spending") + "<span>Spend</span></button></div>" +
+      // 下面一行很浅的字：从第一笔起一共结余多少（电脑 Spending → All years 顶上那个数，她 11-26 要的），存在感比 left 还低
+      ((b) => '<p class="add-bal num" data-mbal' + (b ? "" : " hidden") + ">" + (b ? balanceText(b) : "") + "</p>")(balanceSince()) : "");
 }
 
 // ---------- 手机：选项目 ----------
@@ -379,7 +401,7 @@ export function dayParts(c, d) {
 // 速度按宽度算（约 28px 一秒）；手指按住就停。系统要求减少动态：不滚，照旧能横着拖着看。main.js 每次重画完调一次
 const MQ_SPEED = 28;
 export function marquees(root = document) {
-  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  if (reduced()) return;
   for (const p of root.querySelectorAll(".phone-day .row.open .chain:not(.ch-more):not(.mq)")) {
     if (p.scrollWidth <= p.clientWidth + 2) continue;
     const one = document.createElement("span");
@@ -428,14 +450,17 @@ function phoneHTML(c) {
     // 选中的标记单独一个元素，压在选中那天的格子上（换天时它滑过去，见 js/motion.js 的 slideDay）
     '<i class="dmark" aria-hidden="true" style="--k:' + days.indexOf(d) + '"></i></nav>';
   const day = E.daySummary(c, d);
-  const lineText = day.rest ? "Rest day" : day.cap ? "box " + fmtHours(day.cap) : "";
-  const meta = '<div class="stripmeta' + (day.cap > 0 && day.planned > day.cap ? " over" : "") + '"><span>' + hoursOf(day.done) + " / " + fmtHours(day.planned) + " done</span><span>" + lineText + "</span></div>";
+  // 「x / y done」那一行（她 2026-11-27）：不再写「box 10h」（超了 box 这一行照旧变红）；右边放 Chore 键，原来它在下面单独一行，
+  // 挪上来、画大一点；Rest day 在它左边
+  const meta = '<div class="stripmeta' + (day.cap > 0 && day.planned > day.cap ? " over" : "") + '"><span>' + hoursOf(day.done) + " / " + fmtHours(day.planned) + " done</span>" +
+    (day.rest ? "<span>Rest day</span>" : "") + choreHTML(c, d) + "</div>";
   const bar = '<div class="strip">' + all.map(segHTML).join("") + "</div>";
   const toBuy = shopCount(c);   // 下次采购还剩几样（顶栏的 🛒）
   return '<div class="dayview phone-day" data-date="' + d + '">' +
-    '<header class="phead"><div class="l"><h1 data-act="day-today">' + fmtDay(d) + "</h1>" + ballHTML() + "</div>" +
-    '<div class="r"><button type="button" class="psync" data-sync-status aria-label="Sync"></button><a class="pread pshop" href="#shop" aria-label="Next shop">' + icon("cart") + (toBuy ? "<span>" + toBuy + "</span>" : "") + '</a><a class="pread pico" href="#ideas" aria-label="Ideas">' + icon("idea") + '</a><a class="pread pico" href="#reading" aria-label="Reading">' + icon("reading") + "</a>" + '<a class="icon-btn pset" href="#settings" aria-label="Settings">' + icon("settings") + "</a></div></header>" + strip +
-    (store.local().url ? bar + meta + choreHTML(c, d) + '<div class="list" data-list="' + d + '">' +
+    '<header class="phead"><div class="l"><h1 data-act="day-today">' + fmtDay(d) + "</h1>" + ballHTML() + '<button type="button" class="psync" data-sync-status aria-label="Sync"></button></div>' +
+    // 右边一排（她 11-26 说顶上图标堆在一起）：一样大、淡墨色，挨紧一点，齿轮不再比别的大；同步的小点挪到日期这边（上面那个按钮）
+    '<div class="r"><a class="pread pshop" href="#shop" aria-label="Next shop">' + icon("cart") + (toBuy ? "<span>" + toBuy + "</span>" : "") + '</a><a class="pread pico" href="#ideas" aria-label="Ideas">' + icon("idea") + '</a><a class="pread pico" href="#mindmap" aria-label="Mindmap">' + icon("mindmap") + '</a><a class="pread pico" href="#reading" aria-label="Reading">' + icon("reading") + "</a>" + '<a class="icon-btn pset" href="#settings" aria-label="Settings">' + icon("settings") + "</a></div></header>" + strip +
+    (store.local().url ? bar + meta + '<div class="list" data-list="' + d + '">' +
       (tasks.length ? listRowsHTML(c, tasks, true, openId) : E.ghostsOn(c, d).length ? "" : '<div class="empty">' + (d < c.today ? "Nothing was planned this day." : "Nothing planned yet.") + "</div>") + ghostsHTML(c, d) + "</div>" + addHTML(c, d, true)
       : connectHTML()) + "</div>";
 }
@@ -486,7 +511,62 @@ function refocusRow(id, act, to) {
   }, 60);
 }
 
+// 换日子：往后翻列表往左滑，往前翻往右滑。点日期、点箭头、手机上左右划都走这里
+function goDay(d, rerender) {
+  const from = shownDate();
+  // 手机：自己滑（标记弹过去、清单滑进来）；电脑照旧用页面过渡
+  if (document.body.classList.contains("phone")) {
+    const was = document.querySelector(".daystrip .dmark")?.offsetLeft;
+    showDate(d); rerender();
+    if (d !== from) requestAnimationFrame(() => slideDay(was, d > from ? 1 : -1));
+    return;
+  }
+  if (d !== from) animateNext(d > from ? "next" : "prev");
+  showDate(d); rerender();
+}
+
+// 手机 Today：在那天的内容上左右划 = 后一天 / 前一天（她 2026-12-04 要「更像手机 App」）。
+// 横着走过 50px、而且横向至少是竖向的两倍才算（js/dom.js 的 swipeDir），拖的时候清单跟着手指走一点，松手走 goDay 同一个换天动画。
+// 用 touch 事件而不是 pointer：上下滚页面时浏览器会把 pointer 掐掉（pointercancel），touch 事件照样到。
+// 从拖把手、会滚的那一行字、输入框上开始的不算；记账、弹层、计时挡板开着、正在拖东西时不算
+const DAY_SKIP = "[data-drag-row], .est, .chain, input, textarea, select, [contenteditable]";
+function initDaySwipe(rerender) {
+  let g = null;
+  const moving = () => document.querySelectorAll(".phone-day .list, .phone-day .stripmeta, .phone-day .strip");
+  const settle = (els) => els.forEach((el) => { el.style.transition = "transform .25s cubic-bezier(.22, .9, .28, 1), opacity .25s"; el.style.transform = ""; el.style.opacity = ""; });
+  addEventListener("touchstart", (e) => {
+    g = null;
+    const b = document.body;
+    if (e.touches.length !== 1 || !b.classList.contains("phone") || !e.target.closest?.(".phone-day") || e.target.closest(DAY_SKIP)) return;
+    if (!document.getElementById("modal").hidden || islandOpen() || b.classList.contains("sheet-open") || b.classList.contains("dragging")) return;
+    g = { x: e.touches[0].clientX, y: e.touches[0].clientY, on: false };
+  }, { passive: true });
+  addEventListener("touchmove", (e) => {
+    if (!g) return;
+    const dx = e.touches[0].clientX - g.x, dy = e.touches[0].clientY - g.y;
+    if (!g.on) {
+      if (Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx)) { g = null; return; }   // 在上下滚
+      if (Math.abs(dx) < 12) return;
+      g.on = true;
+    }
+    const k = reduced() ? 0 : 0.35;
+    moving().forEach((el) => { el.style.transition = "none"; el.style.transform = "translateX(" + dx * k + "px)"; el.style.opacity = String(1 - Math.min(0.5, Math.abs(dx) / 400)); });
+  }, { passive: true });
+  const end = (e) => {
+    if (!g) return;
+    const was = g;
+    g = null;
+    if (!was.on) return;
+    const t = e.changedTouches?.[0], dir = e.type === "touchend" && t ? swipeDir(t.clientX - was.x, t.clientY - was.y) : "";
+    if (!dir) { settle(moving()); return; }
+    goDay(addDays(shownDate(), dir === "left" ? 1 : -1), rerender);
+  };
+  addEventListener("touchend", end);
+  addEventListener("touchcancel", end);
+}
+
 export function initToday(rerender) {
+  initDaySwipe(rerender);
   // 跑马灯：手指按住那一条就停，松开接着滚
   on(document, "pointerdown", ".phone-day .chain.mq", (e, p) => p.classList.add("hold"));
   const unhold = () => document.querySelectorAll(".chain.mq.hold").forEach((p) => p.classList.remove("hold"));
@@ -495,19 +575,7 @@ export function initToday(rerender) {
 
   on(document, "click", ".dayview [data-act]", (e, el) => {
     const act = el.dataset.act, id = rowId(el);
-    // 换日子：往后翻列表往左滑，往前翻往右滑
-    const go = (d) => {
-      const from = shownDate();
-      // 手机：自己滑（标记弹过去、清单滑进来）；电脑照旧用页面过渡
-      if (document.body.classList.contains("phone")) {
-        const was = document.querySelector(".daystrip .dmark")?.offsetLeft;
-        showDate(d); rerender();
-        if (d !== from) requestAnimationFrame(() => slideDay(was, d > from ? 1 : -1));
-        return;
-      }
-      if (d !== from) animateNext(d > from ? "next" : "prev");
-      showDate(d); rerender();
-    };
+    const go = (d) => goDay(d, rerender);
     if (act === "pj-pick") { openPicker(el, rerender); return; }
     if (act === "spend-new") { openEntry(); return; }
     if (act !== "edit" && !act.startsWith("day-")) animateNext();
@@ -558,6 +626,13 @@ export function initToday(rerender) {
     else if (act === "day-next") go(addDays(shownDate(), 1));
     else if (act === "day-today") go(store.today());
     else if (act === "day-pick") go(el.dataset.date);
+    // ✨：这一行在加任务和写显化之间切换；切过去就把光标放进去
+    else if (act === "wish") {
+      const d = el.dataset.date;
+      wishOn = wishOn === d ? "" : d;
+      rerender();
+      if (wishOn) requestAnimationFrame(() => document.querySelector('[data-keep="add-title-' + d + '"]')?.focus());
+    }
   });
 
   // 电脑上：焦点在某一行里（⋯、状态按钮……）按 Alt+↑↓ = 往上 / 往下挪一格
@@ -573,7 +648,11 @@ export function initToday(rerender) {
   on(document, "click", ".dayview .row.plan.virtual", (e, row) => {
     if (e.target.closest("button, input, textarea, select, label, a, [data-drag-row]") || row.dataset.date < store.today()) return;
     focus = store.ensureRow(row.dataset.plan, row.dataset.date);
-    if (row.dataset.date === store.today()) pick(focus);
+    if (row.dataset.date === store.today()) {
+      pick(focus);
+      // 手机：和点任务一样，浮条长成挡板
+      if (document.body.classList.contains("phone")) openSheet();
+    }
     rerender();
   });
 
@@ -581,6 +660,8 @@ export function initToday(rerender) {
   on(document, "click", ".dayview .row[data-id]", (e, row) => {
     if (e.target.closest("button, input, textarea, select, label, a, [data-drag-row]")) return;
     const id = row.dataset.id, c = store.ctx();
+    // 手机：点一个任务，底下的浮条长成挡板（能计时的、或者正在计时的时候；js/ui/timer.js）
+    if (document.body.classList.contains("phone") && (timeable(store.get("tasks", id), c.today) || store.timer())) openSheet();
     if (!row.classList.contains("open")) {
       focus = id;
       if (timeable(store.get("tasks", id), c.today) && pickedId(c) !== id) pick(id);
@@ -609,7 +690,11 @@ export function initToday(rerender) {
   document.addEventListener("focusin", addTouched);
   document.addEventListener("pointerdown", addTouched, true);
   // 下拉开着的时候 Esc 先被它收走（js/ui/select.js，不往下传），到这里的都是表单自己的
-  on(document, "keydown", "form.add[data-add]", (e) => { if (e.key === "Escape" && addOpen) { document.activeElement?.blur?.(); setAddOpen(""); } });
+  on(document, "keydown", "form.add[data-add]", (e) => {
+    if (e.key !== "Escape") return;
+    if (wishOn) { wishOn = ""; rerender(); return; }   // 写 ✨ 时 Esc = 回到加任务
+    if (addOpen) { document.activeElement?.blur?.(); setAddOpen(""); }
+  });
 
   // 加任务时选了计划：Deep 跟着这个计划的默认；选的大类能选「和谁」就多画那一块
   on(document, "change", ".dayview form[data-add] select[name=project]", (e, el) => {
@@ -660,6 +745,12 @@ export function initToday(rerender) {
   on(document, "input", ".dayview [data-act]", (e, el) => {
     const act = el.dataset.act, id = rowId(el);
     if (act === "reason") store.updateTask(id, { reason: el.value }, null, { quiet: true });
+    else if (act === "ls-desc") {   // 计划下面一项的 Details：步骤留着
+      el.style.height = "auto";
+      el.style.height = el.scrollHeight + "px";
+      const t = store.get("tasks", el.dataset.line);
+      if (t) store.updateTask(t.id, { desc: L.withSteps(el.value, L.stepsOf(t.desc).steps) }, null, { quiet: true });
+    }
     else if (act === "desc-input") {
       el.style.height = "auto";
       el.style.height = el.scrollHeight + "px";
@@ -670,6 +761,17 @@ export function initToday(rerender) {
   on(document, "submit", ".dayview form[data-add]", (e, form) => {
     e.preventDefault();
     const f = new FormData(form);
+    // ✨：那行字排队送进阅读表格的 Manifest 页（日期 = 今天，哪一天的框都一样），不建任务；送到了这台设备上就不留
+    if (wishOn === form.dataset.add) {
+      const input = form.querySelector("[name=title]");
+      if (!reading.wish(f.get("title"), store.today())) { input?.focus(); return; }
+      if (input) input.value = "";
+      wishOn = "";
+      toast(store.setting("reading")?.url ? "✨ Saved — on its way to your reading Sheet" : "✨ Kept on this device — add your reading Sheet's link in Settings to send it");
+      rerender();
+      sync.soon();
+      return;
+    }
     let title = String(f.get("title") || "").trim();
     // 没写名字、选了计划或项目：就是那个计划 / 项目自己的一条（计划那天已经有那一行就是那一行）
     if (!title) {

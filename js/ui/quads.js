@@ -1,4 +1,5 @@
-// 今天页的四象限便签（电脑；画在左边任务卡片下面，只在看今天的时候；内容一直留着、过了一天也不变，见 js/ui/today.js）：
+// 今天页的四象限便签（电脑；画在左边任务卡片下面，只在看今天的时候；内容一直留着、过了一天也不变，见 js/ui/today.js）；
+// 日历周视图的第八格也是它（同一份便签，2026-11-22 夜起）：
 // 紧急 / 不紧急 × 重要 / 不重要，四格里贴几张便签，拖来拖去。样子和日历的便签一样（纸、顶上一道胶条），只用一种纸色；
 // 字跟着格子变（css 里按 data-q）：左上粗体、右上正常、左下细体、右下斜体。数据只存在这台电脑上（js/store/quads.js）。
 // 拖、写、打勾、删：这里先把页面挪好再存（存的时候不整页重画），动画才接得上——
@@ -6,7 +7,9 @@
 //   经过的那一格亮起来，空位挪到要落的地方，别的纸让开；松手：纸飞进空位、摆正，胶条按一下；拖到窗外松手 = 飞回原处。
 // 点一下便签 = 改字（回车存、Esc 不改），右边出现 ✓、挪到别的格（不用拖的做法：挑四格里的另一格）和删除；每格底下的 + 新写一张，回车接着写下一张，Esc 收起。
 // 整页重画的时候（同步拉下来之类）照这里记着的画回来：开着的「新写」框、正在改的那张、正拖着 / 正落下的那张（画成空位）。
+// 四格都空着时收成一行「Urgent / important · + Sort a task」（2026-11-22），点开才是四格。
 
+import { REDUCE } from "../calm.js";
 import * as store from "../store.js";
 import * as Q from "../quads.js";
 import { esc, on, icon } from "../dom.js";
@@ -15,7 +18,7 @@ import { openMenu } from "./select.js";
 
 const SPRING = "linear(0, .035, .121, .233, .354, .473, .582, .679, .761, .829, .883, .924, .956, .979, .994, 1.005, 1.011, 1.014, 1.015, 1.015, 1.014, 1.012, 1.01, 1.008, 1.007, 1.005, 1.004, 1.003, 1)";   // 同 css 的 --spring
 const POP = "linear(0, .053, .183, .351, .527, .693, .833, .944, 1.024, 1.074, 1.101, 1.108, 1.103, 1.089, 1.071, 1.051, 1.033, 1.018, 1.006, .998, .992, .989, .988, .989, .99, .992, .994, .996, 1)";   // 同 css 的 --spring-pop
-const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+const reduce = REDUCE;
 const calm = () => reduce.matches || document.documentElement.classList.contains("fx-off");   // 歪一下、压一下这些装饰也不放
 const NAMES = { do: "Urgent and important", plan: "Important, not urgent", quick: "Urgent, not important", drop: "Neither urgent nor important" };
 
@@ -56,9 +59,19 @@ function cellHTML(q, list) {
 
 const addHTML = (q) => '<form class="qd-addf" data-q="' + q + '" autocomplete="off"><input name="text" data-keep="qd-add-' + q + '" maxlength="' + Q.MAX + '" placeholder="New note" aria-label="New note"></form>';
 
-export function quadHTML() {
+// 四格都空着：收成一行（她 2026-11-22 要的视觉层级，空的四格不占一大块地方），点开才是四格，先开左上那格的「新写」
+// fold = false：日历周视图的第八格（她 2026-11-22 夜要的），地方够，空着也画四格
+let unfolded = false;
+export function quadHTML({ fold = true } = {}) {
   const b = store.quadBoard();
-  return '<section class="qd" aria-label="Urgent and important">' +
+  if (fold && !unfolded && !adding && !Object.values(b).some((l) => l.length)) {
+    return '<section class="qd qd-fold" aria-label="Urgent and important"><button type="button" class="qd-open" data-qd="open"><b>Urgent / important</b><span>' + icon("plus") + " Sort a task</span></button></section>";
+  }
+  // 还只存在这个浏览器里的那份（2026-11-30 改成存表格以前写的）：顶上一行，她在想留的那台点一下，从此各处都是这份（js/store/quads.js）
+  const here = fold ? store.quadsOnlyHere() : 0;
+  const keep = here ? '<p class="qd-here"><span>' + (here === 1 ? "This note is" : "These " + here + " notes are") + " only in this browser.</span>" +
+    '<button type="button" class="link" data-qd="keep" title="Saved to your Sheet; other browsers drop their own notes and show these">Use these on every device</button></p>' : "";
+  return '<section class="qd" aria-label="Urgent and important">' + keep +
     '<span></span><span class="qd-ax">Urgent</span><span class="qd-ax">Not urgent</span>' +
     '<span class="qd-ax qd-v">Important</span>' + cellHTML("do", b.do) + cellHTML("plan", b.plan) +
     '<span class="qd-ax qd-v">Not important</span>' + cellHTML("quick", b.quick) + cellHTML("drop", b.drop) + "</section>";
@@ -369,10 +382,12 @@ export function initQuads(render) {
   });
   on(document, "click", ".qd [data-qd]", (e, b) => {
     const id = b.closest(".qd-note")?.dataset.id, k = b.dataset.qd;
-    if (k === "add") openAdd(b.closest(".qd-q").dataset.q);
+    if (k === "open") { unfolded = true; rerender(); requestAnimationFrame(() => openAdd("do")); }
+    else if (k === "add") openAdd(b.closest(".qd-q").dataset.q);
     else if (k === "done") toggleDone(id);
     else if (k === "move") moveMenu(b, id);
     else if (k === "del") remove(id);
+    else if (k === "keep" && store.keepLocalQuads()) toast("These notes are now on every device");
   });
   on(document, "dblclick", ".qd .qd-q", (e, cell) => { if (!e.target.closest(".qd-note, .qd-addf, button")) openAdd(cell.dataset.q); });
 

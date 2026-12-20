@@ -55,10 +55,13 @@ export function rowOf(ctx, t, by) {
 }
 
 // 默认的「不用记的时间」：睡觉、吃饭做饭洗碗洗澡（每天，分钟）、家务（每个周末一共）；deepGoal = 每天想做多少深度（0 = 不设）
-export const LIFE = { sleep: 420, care: 180, chores: 120, deepGoal: 0 };
+// 睡觉锁死 8 小时（她 2026-11-29 定的）：Settings 里以前存的数不管用，Adjust 里也改不了
+export const SLEEP = 480;
+export const LIFE = { sleep: SLEEP, care: 180, chores: 120, deepGoal: 0 };
 export function lifeOf(ctx) {
   const l = { ...LIFE, ...(ctx.life || {}) };
   for (const k in LIFE) l[k] = Math.max(0, num(l[k]));
+  l.sleep = SLEEP;
   return l;
 }
 // 家务只算在周末：周六、周日各一半
@@ -272,7 +275,8 @@ export function quarterRows(ctx, from, days = 14) {
 }
 
 // ---------- 时间去向：一天 24 小时都去哪了 ----------
-// s = summarize 的结果。到今天为止每天 1440 分钟：睡觉 / 吃饭洗澡（默认值，hidden：不画也不列，但算在 24 小时里）、各项目记下来的、没记的空白。
+// s = summarize 的结果。到今天为止每天 1440 分钟：睡觉（锁死 8 小时）、吃饭洗澡（默认值）、各项目记下来的、没记的空白。
+// 睡觉和吃饭洗澡 2026-11-29 起都画出来、列在图例里（以前算在 24 小时里但不画），圈上紧接在各项目后面（ringOrder）。
 // 默认的周末家务算进 Chores 那一片（不另起一片）；只看某几个项目时（filtered）它跟着 Everything else 走。
 // trackedOnly = 只看记下来的（和 Toggl 的饼图一样）。rest = 筛选之外记下来的时间（只看某个项目时，别的合成一片）。
 export function clockPie(ctx, s, { trackedOnly = false, rest = 0, filtered = false } = {}) {
@@ -295,8 +299,8 @@ export function clockPie(ctx, s, { trackedOnly = false, rest = 0, filtered = fal
   const lived = sum.sleep + sum.care + sum.chores;
   const blank = Math.max(0, days.length * 1440 - lived - tracked);
   const parts = [
-    { key: "sleep", name: "Sleep", min: sum.sleep, kind: "life", hidden: true },
-    { key: "care", name: "Meals & care", min: sum.care, kind: "life", hidden: true },
+    { key: "sleep", name: "Sleep", min: sum.sleep, kind: "life" },
+    { key: "care", name: "Meals, dishes, shower", min: sum.care, kind: "life" },
     ...projects,
     { key: "rest", name: "Everything else", min: extra, kind: "rest" },
     { key: "blank", name: "Untracked", min: blank, kind: "blank" }
@@ -304,12 +308,16 @@ export function clockPie(ctx, s, { trackedOnly = false, rest = 0, filtered = fal
   return { total: lived + tracked + blank, tracked, deep: s.deep, blank, parts };
 }
 
-// 饼图上从 12 点顺时针怎么排（画出来的那几片）：别的照原来的先后 → Everything else → Untracked → Leisure 那几片，最后一片停在 12 点；
+// 饼图上怎么排（画出来的那几片）：12 点是分界线（她 2026-11-29 说的）。
+// 顺时针 = 她定的大类顺序（Build、Work、Friends、Fitness、Chores…，Leisure 除外）→ 睡觉 → 吃饭洗澡（固定扣掉的一块，「ban 住」的，紧接在 Chores 后面）
+//   → Everything else → Untracked；逆时针从 12 点往回 = Leisure 那几片（最后一片停在 12 点）。
 // On the side 那段光从第一片 Leisure 的起点往下（逆时针）接着画，压在紧挨着的 Untracked 上。isLeisure(片) 说哪几片算 Leisure
+export const LIFE_ORDER = ["sleep", "care"];
 export function ringOrder(parts, isLeisure) {
-  const leis = parts.filter((x) => isLeisure(x)), rest = parts.filter((x) => !leis.includes(x));
+  const life = LIFE_ORDER.map((k) => parts.find((x) => x.kind === "life" && x.key === k)).filter(Boolean);
+  const leis = parts.filter((x) => !life.includes(x) && isLeisure(x)), rest = parts.filter((x) => !leis.includes(x) && !life.includes(x));
   const at = (k) => rest.filter((x) => x.kind === k);
-  return [...rest.filter((x) => x.kind !== "rest" && x.kind !== "blank"), ...at("rest"), ...at("blank"), ...leis];
+  return [...rest.filter((x) => x.kind !== "rest" && x.kind !== "blank"), ...life, ...at("rest"), ...at("blank"), ...leis];
 }
 
 // ---------- 时间表：项目 × 日子 ----------
@@ -505,6 +513,15 @@ export function buildGroup(ctx) {
   const list = ctx.groups || [];
   return (list.find((g) => g.name === "Build") || list.find((g) => GR.trackOf(g) === "progress"))?.name || "";
 }
+// Build + Work + Chores（大类清单里有的才算）：本月目标和日历 Year 的总量都看这几个，和 Stats 顶上那条同一个说法
+export const coreGroups = (ctx) => [...new Set([buildGroup(ctx), "Work", "Chores"])].filter((x) => x && (ctx.groups || []).some((g) => g.name === x));
+// 本月目标（Stats 顶上那条右边，她 2026-11-05 要的）：到今天结束本该做到「目标 × 几号 ÷ 本月天数」，
+// 实际比它多就是正的、少就是负的。今天也算进去（她 2026-11-30 说的：最后一天要显示完整的 gap，就是目标还差多少）。都是分钟
+export function monthGap(goal, done, today) {
+  const expected = (goal * Number(today.slice(8))) / daysInMonth(startOfMonth(today));
+  return { expected, gap: done - expected };
+}
+
 // Leisure 那个大类（饼图上 On the side 那段光跟着它）：叫 Leisure 的；没有就第一个「只有 Deep 算成长」的；再没有就是空
 export function leisureGroup(ctx) {
   const list = ctx.groups || [];
